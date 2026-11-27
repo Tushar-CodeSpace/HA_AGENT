@@ -453,16 +453,16 @@ class TestMongoReplicaSetManager(unittest.TestCase):
     ):
         mock_client = MagicMock()
         mock_client_cls.return_value = mock_client
+        initial_cfg = {
+            "_id": "rs0",
+            "version": 1,
+            "members": [{"_id": 0, "host": "192.168.1.6:27017"}],
+        }
         mock_client.admin.command.side_effect = [
-            {
-                "config": {
-                    "_id": "rs0",
-                    "version": 1,
-                    "members": [{"_id": 0, "host": "192.168.1.6:27017"}],
-                }
-            },
+            {"config": initial_cfg},
             {"defaultWriteConcernSource": "implicit"},
             {"ok": 1},
+            {"config": initial_cfg},
             {"ok": 1},
         ]
 
@@ -493,7 +493,7 @@ class TestMongoReplicaSetManager(unittest.TestCase):
             mock_client.admin.command.call_args_list[2].kwargs,
             {"defaultWriteConcern": {"w": 1}},
         )
-        reconfig_call = mock_client.admin.command.call_args_list[3].args
+        reconfig_call = mock_client.admin.command.call_args_list[4].args
         self.assertEqual(reconfig_call[0], "replSetReconfig")
         self.assertEqual(reconfig_call[1]["version"], 2)
         self.assertEqual(len(reconfig_call[1]["members"]), 3)
@@ -507,15 +507,15 @@ class TestMongoReplicaSetManager(unittest.TestCase):
     ):
         mock_client = MagicMock()
         mock_client_cls.return_value = mock_client
+        initial_cfg = {
+            "_id": "rs0",
+            "version": 1,
+            "members": [{"_id": 0, "host": "192.168.1.6:27017"}],
+        }
         mock_client.admin.command.side_effect = [
-            {
-                "config": {
-                    "_id": "rs0",
-                    "version": 1,
-                    "members": [{"_id": 0, "host": "192.168.1.6:27017"}],
-                }
-            },
+            {"config": initial_cfg},
             {"defaultWriteConcernSource": "global"},
+            {"config": initial_cfg},
             {"ok": 1},
         ]
 
@@ -528,8 +528,76 @@ class TestMongoReplicaSetManager(unittest.TestCase):
         self.assertEqual(result["status"], "updated")
         self.assertEqual(
             [c.args[0] for c in mock_client.admin.command.call_args_list],
-            ["replSetGetConfig", "getDefaultRWConcern", "replSetReconfig"],
+            ["replSetGetConfig", "getDefaultRWConcern", "replSetGetConfig", "replSetReconfig"],
         )
+        mock_client.close.assert_called_once()
+
+    @patch("app.managers.replica_set.MongoClient")
+    @patch.object(MongoReplicaSetManager, "_is_local_mongo_reachable", return_value=True)
+    @patch.object(MongoReplicaSetManager, "_find_unreachable_members", return_value=[])
+    def test_add_members_replaces_old_arbiter_on_role_swap(
+        self, _mock_reach, _mock_local_reach, mock_client_cls
+    ):
+        from app.managers.replica_set import ReplicaSetMember
+
+        mock_client = MagicMock()
+        mock_client_cls.return_value = mock_client
+        cfg_with_old_arbiter = {
+            "_id": "rs0",
+            "version": 2,
+            "members": [
+                {"_id": 0, "host": "192.168.6.251:27017"},
+                {"_id": 1, "host": "192.168.6.252:27017"},
+                {"_id": 2, "host": "192.168.6.252:27018", "arbiterOnly": True},
+            ],
+        }
+        cfg_without_arbiter = {
+            "_id": "rs0",
+            "version": 3,
+            "members": [
+                {"_id": 0, "host": "192.168.6.251:27017"},
+                {"_id": 1, "host": "192.168.6.252:27017"},
+            ],
+        }
+        mock_client.admin.command.side_effect = [
+            {"config": cfg_with_old_arbiter},
+            {"defaultWriteConcernSource": "global"},
+            {"config": cfg_with_old_arbiter},
+            {"ok": 1},
+            {"config": cfg_without_arbiter},
+            {"ok": 1},
+        ]
+
+        manager = MongoReplicaSetManager(
+            self_node_ip="192.168.6.252",
+            other_node_ip="192.168.6.251",
+        )
+        result = manager.add_members(
+            members=[
+                ReplicaSetMember(host="192.168.6.251:27017"),
+                ReplicaSetMember(host="192.168.6.251:27018", arbiter_only=True),
+            ]
+        )
+
+        self.assertEqual(result["status"], "updated")
+        self.assertEqual(
+            result["members"],
+            [
+                {"_id": 0, "host": "192.168.6.251:27017"},
+                {"_id": 1, "host": "192.168.6.252:27017"},
+                {"_id": 2, "host": "192.168.6.251:27018", "arbiterOnly": True},
+            ],
+        )
+        reconfigs = [
+            c.args[1]
+            for c in mock_client.admin.command.call_args_list
+            if c.args[0] == "replSetReconfig"
+        ]
+        self.assertEqual(len(reconfigs), 2)
+        self.assertEqual(reconfigs[0]["version"], 3)
+        self.assertEqual(len(reconfigs[0]["members"]), 2)
+        self.assertEqual(reconfigs[1]["version"], 4)
+        self.assertEqual(len(reconfigs[1]["members"]), 3)
         mock_client.close.assert_called_once()
 
     @patch("app.managers.replica_set.MongoClient")
