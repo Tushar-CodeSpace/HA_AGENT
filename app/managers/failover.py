@@ -36,32 +36,37 @@ class PrimaryFailoverManager:
         self.failure_count = 0
         self._skip_logged = False
 
-    def _is_local_db_healthy(self, primary_sync_status: str) -> bool | None:
+    def _get_local_db_state(self, primary_sync_status: str = "healthy") -> bool | None:
         """Return True if healthy, False if unhealthy, or None while starting up."""
-        if primary_sync_status == "waiting_health":
-            try:
-                health = self.mongo_container.get_health()
-                if health.health_status == "starting":
-                    return None
-            except Exception:
-                return False
-            return False
-
         if primary_sync_status == "container_error":
             return False
 
+        try:
+            health = self.mongo_container.get_health()
+        except Exception:
+            return False
+
+        if health.health_status == "starting":
+            return None
+        if not health.healthy:
+            return False
         return self.local_mongo_monitor.is_healthy()
 
-    def _is_peer_healthy(self) -> bool:
+    def is_peer_healthy(self) -> bool:
+        """Return True when Node B is reachable via ping and its MongoDB responds."""
         if not self.node_monitor.is_online:
             return False
         if self.peer_mongo_monitor is None:
             return False
         return self.peer_mongo_monitor.is_healthy()
 
-    def check_and_failover(self, primary_sync_status: str) -> bool:
+    def should_defer_recovery(self) -> bool:
+        """Return True if local DB is down and peer is healthy so failover can take over."""
+        return self._get_local_db_state() is False and self.is_peer_healthy()
+
+    def check_and_failover(self, primary_sync_status: str = "healthy") -> bool:
         """Check local vs peer DB health on PRIMARY and restart keepalived if needed."""
-        db_state = self._is_local_db_healthy(primary_sync_status)
+        db_state = self._get_local_db_state(primary_sync_status)
         if db_state is None:
             self.failure_count = 0
             self._skip_logged = False
@@ -88,7 +93,7 @@ class PrimaryFailoverManager:
         ):
             return False
 
-        if not self._is_peer_healthy():
+        if not self.is_peer_healthy():
             if not self._skip_logged:
                 log.warning(
                     "Primary DB is unhealthy, but peer node/DB is not healthy; skipping keepalived restart"

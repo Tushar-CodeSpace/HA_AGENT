@@ -30,14 +30,22 @@ def run_cycle(
 ) -> NodeRole:
     """Execute one monitoring cycle and manage role-specific actions."""
     role = vip_monitor.get_role()
-    primary_status = "healthy"
+    node_monitor.check_node(role=role)
 
     if role == NodeRole.PRIMARY:
         web_server.start()
         if secondary_sync is not None:
             secondary_sync.reset()
-        if primary_sync is not None:
+
+        primary_status = "healthy"
+        defer_spin = (
+            primary_failover is not None and primary_failover.should_defer_recovery()
+        )
+        if primary_sync is not None and not defer_spin:
             primary_status = primary_sync.ensure_mongo()
+
+        if primary_failover is not None:
+            primary_failover.check_and_failover(primary_status)
     else:
         web_server.stop()
         if primary_sync is not None:
@@ -46,11 +54,6 @@ def run_cycle(
             primary_failover.reset()
         if secondary_sync is not None:
             secondary_sync.ensure_synced()
-
-    node_monitor.check_node(role=role)
-
-    if role == NodeRole.PRIMARY and primary_failover is not None:
-        primary_failover.check_and_failover(primary_status)
 
     return role
 

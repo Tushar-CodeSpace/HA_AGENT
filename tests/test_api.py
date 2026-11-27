@@ -55,6 +55,7 @@ class TestPrimaryWebServer(unittest.TestCase):
         primary_sync = MagicMock(spec=PrimaryClusterSync)
         primary_sync.ensure_mongo.return_value = "healthy"
         primary_failover = MagicMock(spec=PrimaryFailoverManager)
+        primary_failover.should_defer_recovery.return_value = False
 
         role = run_cycle(
             vip_monitor,
@@ -72,6 +73,26 @@ class TestPrimaryWebServer(unittest.TestCase):
         primary_sync.ensure_mongo.assert_called_once()
         secondary_sync.ensure_synced.assert_not_called()
         node_monitor.check_node.assert_called_once_with(role=NodeRole.PRIMARY)
+        primary_failover.check_and_failover.assert_called_once_with("healthy")
+
+    def test_run_cycle_defers_primary_mongo_spin_when_failing_over(self):
+        vip_monitor = MagicMock(spec=VIPMonitor)
+        vip_monitor.get_role.return_value = NodeRole.PRIMARY
+        node_monitor = MagicMock(spec=NodeMonitor)
+        web_server = MagicMock(spec=WebServer)
+        primary_sync = MagicMock(spec=PrimaryClusterSync)
+        primary_failover = MagicMock(spec=PrimaryFailoverManager)
+        primary_failover.should_defer_recovery.return_value = True
+
+        run_cycle(
+            vip_monitor,
+            node_monitor,
+            web_server,
+            primary_sync=primary_sync,
+            primary_failover=primary_failover,
+        )
+
+        primary_sync.ensure_mongo.assert_not_called()
         primary_failover.check_and_failover.assert_called_once_with("healthy")
 
     def test_run_cycle_stops_web_server_when_secondary(self):

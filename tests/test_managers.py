@@ -826,6 +826,9 @@ class TestContainerHealthAndSecondarySync(unittest.TestCase):
 class TestPrimaryFailoverManager(unittest.TestCase):
     def _build_failover(self, threshold: int = 2, cooldown: int = 30):
         mongo_container = MagicMock(spec=DockerContainerManager)
+        mongo_container.get_health.return_value = ContainerHealth(
+            exists=True, running=True, healthy=True, health_status="healthy"
+        )
         local_mongo = MagicMock(spec=MongoMonitor)
         peer_mongo = MagicMock(spec=MongoMonitor)
         node_monitor = MagicMock(spec=NodeMonitor)
@@ -840,6 +843,24 @@ class TestPrimaryFailoverManager(unittest.TestCase):
             cooldown_seconds=cooldown,
         )
         return failover, mongo_container, local_mongo, peer_mongo, node_monitor, keepalived
+
+    def test_restarts_keepalived_when_local_db_stopped_and_peer_healthy(self):
+        failover, mc, local_mongo, peer_mongo, node_mon, keepalived = self._build_failover(
+            threshold=2, cooldown=60
+        )
+        mc.get_health.return_value = ContainerHealth(
+            exists=True, running=False, healthy=False, health_status="stopped"
+        )
+        local_mongo.is_healthy.return_value = False
+        node_mon.is_online = True
+        peer_mongo.is_healthy.return_value = True
+
+        self.assertTrue(failover.should_defer_recovery())
+        self.assertFalse(failover.check_and_failover("healthy"))
+        keepalived.restart.assert_not_called()
+
+        self.assertTrue(failover.check_and_failover("healthy"))
+        keepalived.restart.assert_called_once()
 
     def test_restarts_keepalived_when_local_db_unhealthy_and_peer_healthy(self):
         failover, _mc, local_mongo, peer_mongo, node_mon, keepalived = self._build_failover(
