@@ -4,6 +4,7 @@ from fastapi import FastAPI
 import uvicorn
 
 from app.api.routes import arbitor, health, keepalived, mongo
+from app.core.config import settings
 from app.core.logger import log
 from app.managers.container import DockerContainerManager
 from app.managers.keepalived import KeepalivedManager
@@ -53,8 +54,8 @@ class WebServer:
 
     def __init__(
         self,
-        host: str = "0.0.0.0",
-        port: int = 8000,
+        host: str | None = None,
+        port: int | None = None,
         vip_monitor: VIPMonitor | None = None,
         mongo_monitor: MongoMonitor | None = None,
         mongo_container_manager: DockerContainerManager | None = None,
@@ -62,8 +63,8 @@ class WebServer:
         mongo_replica_set_manager: MongoReplicaSetManager | None = None,
         keepalived_manager: KeepalivedManager | None = None,
     ):
-        self.host = host
-        self.port = port
+        self.host = settings.WEB_SERVER_HOST if host is None else host
+        self.port = settings.WEB_SERVER_PORT if port is None else port
         self.app = create_app(
             vip_monitor=vip_monitor,
             mongo_monitor=mongo_monitor,

@@ -37,7 +37,7 @@ class Settings(BaseSettings):
     KEEPALIVED_USE_SUDO: bool | None = None
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=BASE_DIR / ".env",
         env_file_encoding="utf-8",
         extra="ignore",
     )

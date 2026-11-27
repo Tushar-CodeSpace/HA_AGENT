@@ -11,6 +11,7 @@ from pymongo.errors import ConnectionFailure
 from starlette.requests import Request
 
 from app.api.server import WebServer, create_app
+from app.core.config import Settings
 from app.managers.container import DockerContainerManager
 from app.managers.keepalived import KeepalivedManager
 from app.managers.replica_set import (
@@ -118,6 +119,18 @@ class TestPrimaryWebServer(unittest.TestCase):
             server.stop()
 
         self.assertFalse(server.is_running)
+
+    def test_web_server_uses_settings_port_by_default(self):
+        with unittest.mock.patch("app.api.server.settings") as mock_settings:
+            mock_settings.WEB_SERVER_HOST = "127.0.0.1"
+            mock_settings.WEB_SERVER_PORT = 9090
+            server = WebServer()
+
+        self.assertEqual(server.host, "127.0.0.1")
+        self.assertEqual(server.port, 9090)
+
+        custom_env = Settings(_env_file=None, WEB_SERVER_PORT=8123)
+        self.assertEqual(custom_env.WEB_SERVER_PORT, 8123)
 
 
 class TestAPIRoutes(unittest.TestCase):
