@@ -12,6 +12,7 @@ Each node runs the same agent (`main.py`). Based on whether the configured Virtu
 | :--- | :--- |
 | [Architecture](docs/ARCHITECTURE.md) | Cluster topology, package layout, module responsibilities, and concurrency model |
 | [System Design](docs/SYSTEM_DESIGN.md) | Control loop flows, PSA replica-set lifecycle, arbiter swap, and failover state machines |
+| [System Behavior](docs/SYSTEM_BEHAVIOR.md) | End-to-end cluster behavior across startup, DB failures, host crashes, VIP failover, and recovery |
 | [API Contracts](docs/API_CONTRACTS.md) | REST endpoint specs, request/response schemas, status codes, and `curl` examples |
 | [Deployment Guide](docs/DEPLOYMENT.md) | End-to-end cluster provisioning, Keepalived setup, PM2 persistence, and rolling upgrades |
 | [Operations & Runbook](docs/OPERATIONS.md) | Node setup, PM2 deployment, Compose details, permissions, and troubleshooting |
