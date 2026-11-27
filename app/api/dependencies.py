@@ -1,0 +1,116 @@
+from collections.abc import Callable
+import subprocess
+from typing import Any, TypeVar
+
+from fastapi import FastAPI, HTTPException, Request
+from pymongo.errors import PyMongoError
+
+from app.core.config import settings
+from app.core.logger import log
+from app.managers.container import DockerContainerManager
+from app.managers.keepalived import KeepalivedManager
+from app.managers.replica_set import MongoReplicaSetManager
+from app.monitors.mongo import MongoMonitor
+from app.monitors.vip import VIPMonitor
+
+
+T = TypeVar("T")
+
+
+def create_default_vip_monitor() -> VIPMonitor | None:
+    if not settings.VIP_ADDRESS:
+        return None
+    try:
+        return VIPMonitor(vip=settings.VIP_ADDRESS)
+    except ValueError:
+        log.warning(f"Invalid VIP_ADDRESS configured: {settings.VIP_ADDRESS!r}")
+        return None
+
+
+def create_default_mongo_monitor() -> MongoMonitor:
+    return MongoMonitor(
+        uri=settings.MONGO_URI,
+        timeout_ms=settings.MONGO_TIMEOUT_MS,
+    )
+
+
+def create_default_mongo_container_manager() -> DockerContainerManager:
+    return DockerContainerManager(
+        container_name=settings.MONGO_CONTAINER_NAME,
+        compose_file=settings.MONGO_COMPOSE_FILE,
+        label="Mongo",
+    )
+
+
+def create_default_arbitor_container_manager() -> DockerContainerManager:
+    return DockerContainerManager(
+        container_name=settings.ARBITOR_CONTAINER_NAME,
+        compose_file=settings.ARBITOR_COMPOSE_FILE,
+        label="Arbitor",
+    )
+
+
+def create_default_mongo_replica_set_manager() -> MongoReplicaSetManager:
+    return MongoReplicaSetManager(
+        uri=settings.MONGO_URI,
+        username=settings.MONGO_USERNAME,
+        password=settings.MONGO_PASSWORD,
+        auth_source=settings.MONGO_AUTH_SOURCE,
+        timeout_ms=max(settings.MONGO_TIMEOUT_MS, 5000),
+        default_rs_name=settings.MONGO_REPLICA_SET_NAME,
+        self_node_ip=settings.SELF_NODE_IP,
+        other_node_ip=settings.OTHER_NODE_IP,
+        arbitor_node_ip=settings.ARBITOR_NODE_IP,
+        mongo_port=settings.MONGO_PORT,
+        arbitor_port=settings.ARBITOR_PORT,
+    )
+
+
+def create_default_keepalived_manager() -> KeepalivedManager:
+    return KeepalivedManager(
+        service_name=settings.KEEPALIVED_SERVICE_NAME,
+        use_sudo=settings.KEEPALIVED_USE_SUDO,
+    )
+
+
+def get_or_init_state(
+    app_or_request: FastAPI | Request,
+    attr: str,
+    factory: Callable[[], T],
+) -> T:
+    """Return a lazily initialized service stored on app.state."""
+    target_app = (
+        app_or_request.app
+        if isinstance(app_or_request, Request)
+        else app_or_request
+    )
+    instance = getattr(target_app.state, attr, None)
+    if instance is None:
+        instance = factory()
+        setattr(target_app.state, attr, instance)
+    return instance
+
+
+def execute_action(
+    action_label: str,
+    action: Callable[[], dict[str, Any]],
+) -> dict[str, Any]:
+    """Run a management action and map domain/process errors to HTTP errors."""
+    try:
+        return action()
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.output or str(exc)).strip()
+        log.error(f"Failed to {action_label}: {detail}")
+        raise HTTPException(status_code=500, detail=detail) from exc
+    except (
+        FileNotFoundError,
+        OSError,
+        PyMongoError,
+        RuntimeError,
+        subprocess.SubprocessError,
+    ) as exc:
+        log.error(f"Failed to {action_label}: {exc}")
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    except ValueError as exc:
+        log.error(f"Invalid request to {action_label}: {exc}")
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

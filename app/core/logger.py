@@ -7,8 +7,8 @@ from rich.logging import RichHandler
 console = Console()
 
 
-def get_logger(name: str = "HA-AGENT"):
-
+def get_logger(name: str = "HA-AGENT") -> logging.Logger:
+    """Configure Rich logging with timestamps on every line and return a logger."""
     logging.basicConfig(
         level=logging.INFO,
         format="%(message)s",
@@ -25,7 +25,6 @@ def get_logger(name: str = "HA-AGENT"):
         ],
         force=True,
     )
-
     return logging.getLogger(name)
 
 

@@ -1,17 +1,18 @@
 import subprocess
 import time
 
-from logger import log
-from vip_monitor import NodeRole
+from app.core.logger import log
+from app.monitors.vip import NodeRole
 
 
 class NodeMonitor:
+    """Monitors peer node reachability and triggers failover on secondary nodes."""
 
     def __init__(
         self,
         ip: str,
         interval: int,
-        failure_threshold: int
+        failure_threshold: int,
     ):
         self.ip = ip
         self.interval = interval
@@ -21,15 +22,14 @@ class NodeMonitor:
         self._is_online: bool | None = None
 
     def ping(self) -> bool:
-
+        """Return True if the peer node responds to a single ICMP ping."""
         try:
             result = subprocess.run(
                 ["ping", "-c", "1", "-W", "2", self.ip],
                 capture_output=True,
                 text=True,
-                timeout=3
+                timeout=3,
             )
-
             return result.returncode == 0
 
         except subprocess.TimeoutExpired:
@@ -40,7 +40,7 @@ class NodeMonitor:
             log.exception("Unable to execute ping command")
             return False
 
-    def check_node(self, role: NodeRole | None = None):
+    def check_node(self, role: NodeRole | None = None) -> None:
         """Check peer node reachability and trigger failover on Secondary nodes."""
         if self.ping():
             self.failure_count = 0
@@ -65,28 +65,25 @@ class NodeMonitor:
                     )
                 else:
                     self.execute_node_ping_failover()
-                
-    def execute_node_ping_failover(self):
+
+    def execute_node_ping_failover(self) -> None:
+        """Run failover actions when the peer is confirmed unreachable."""
         log.critical("Executing failover procedure...")
 
-    def start(self):
-
+    def start(self) -> None:
+        """Run the standalone node monitoring loop."""
         self.is_running = True
-
         log.info(f"Starting node monitor: {self.ip}")
         log.info(f"Monitoring interval: {self.interval}s")
 
         try:
             while self.is_running:
-
                 self.check_node()
-
                 time.sleep(self.interval)
-
         except KeyboardInterrupt:
             self.stop()
 
-    def stop(self):
-
+    def stop(self) -> None:
+        """Stop the standalone node monitoring loop."""
         self.is_running = False
         log.warning("Node monitor stopped")

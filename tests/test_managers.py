@@ -1,0 +1,482 @@
+import subprocess
+import unittest
+from unittest.mock import MagicMock, patch
+
+from pymongo.errors import OperationFailure
+
+from app.managers.container import DockerContainerManager
+from app.managers.keepalived import KeepalivedManager
+from app.managers.replica_set import MongoReplicaSetManager
+
+
+class TestMongoContainerManager(unittest.TestCase):
+    @patch("app.managers.container.subprocess.run")
+    def test_skips_when_container_already_running(self, mock_run):
+        mock_run.return_value = MagicMock(returncode=0, stdout="true\n", stderr="")
+        manager = DockerContainerManager(container_name="mongo")
+
+        result = manager.start_container()
+
+        self.assertEqual(
+            result,
+            {
+                "status": "already_exists",
+                "container_name": "mongo",
+                "running": True,
+                "created": False,
+            },
+        )
+        mock_run.assert_called_once_with(
+            ["docker", "inspect", "-f", "{{.State.Running}}", "mongo"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+    @patch("app.core.command_runner.subprocess.Popen")
+    @patch("app.managers.container.subprocess.run")
+    def test_starts_existing_stopped_container(self, mock_run, mock_popen):
+        mock_run.return_value = MagicMock(returncode=0, stdout="false\n", stderr="")
+        mock_proc = MagicMock()
+        mock_proc.stdout = iter(["mongo\n"])
+        mock_proc.wait.return_value = 0
+        mock_popen.return_value = mock_proc
+        manager = DockerContainerManager(container_name="mongo")
+
+        result = manager.start_container()
+
+        self.assertEqual(
+            result,
+            {
+                "status": "started",
+                "container_name": "mongo",
+                "running": True,
+                "created": False,
+            },
+        )
+        mock_popen.assert_called_once_with(
+            ["docker", "start", "mongo"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+
+    @patch("app.core.command_runner.subprocess.Popen")
+    @patch("app.managers.container.subprocess.run")
+    def test_creates_and_starts_container_via_compose_when_missing(
+        self, mock_run, mock_popen
+    ):
+        mock_run.return_value = MagicMock(
+            returncode=1,
+            stdout="",
+            stderr="Error: No such object: mongo\n",
+        )
+        mock_proc = MagicMock()
+        mock_proc.stdout = iter(["Container mongo Starting\n", "Container mongo Started\n"])
+        mock_proc.wait.return_value = 0
+        mock_popen.return_value = mock_proc
+        manager = DockerContainerManager(
+            container_name="mongo",
+            compose_file="mongo.yml",
+        )
+
+        result = manager.start_container()
+
+        self.assertEqual(
+            result,
+            {
+                "status": "created",
+                "container_name": "mongo",
+                "running": True,
+                "created": True,
+            },
+        )
+        mock_popen.assert_called_once_with(
+            ["docker", "compose", "-f", str(manager.compose_file), "up", "-d"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+
+    @patch("app.managers.container.subprocess.run")
+    def test_raises_when_docker_inspect_fails_unexpectedly(self, mock_run):
+        mock_run.return_value = MagicMock(
+            returncode=1,
+            stdout="",
+            stderr="permission denied while trying to connect to the Docker daemon socket",
+        )
+        manager = DockerContainerManager(container_name="mongo")
+
+        with self.assertRaises(RuntimeError):
+            manager.start_container()
+
+
+class TestArbitorContainerManager(unittest.TestCase):
+    @patch("app.core.command_runner.subprocess.Popen")
+    @patch("app.managers.container.subprocess.run")
+    def test_creates_arbitor_via_compose_when_missing(self, mock_run, mock_popen):
+        mock_run.return_value = MagicMock(
+            returncode=1,
+            stdout="",
+            stderr="Error: No such object: arbitor\n",
+        )
+        mock_proc = MagicMock()
+        mock_proc.stdout = iter(["Container arbitor Starting\n", "Container arbitor Started\n"])
+        mock_proc.wait.return_value = 0
+        mock_popen.return_value = mock_proc
+
+        manager = DockerContainerManager(
+            container_name="arbitor",
+            compose_file="arbitor.yml",
+            label="Arbitor",
+        )
+        result = manager.start_container()
+
+        self.assertEqual(
+            result,
+            {
+                "status": "created",
+                "container_name": "arbitor",
+                "running": True,
+                "created": True,
+            },
+        )
+        mock_popen.assert_called_once_with(
+            ["docker", "compose", "-f", str(manager.compose_file), "up", "-d"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+
+    @patch("app.core.command_runner.subprocess.Popen")
+    @patch("app.managers.container.subprocess.run")
+    def test_deletes_existing_arbitor_container(self, mock_run, mock_popen):
+        mock_run.return_value = MagicMock(returncode=0, stdout="true\n", stderr="")
+        mock_proc = MagicMock()
+        mock_proc.stdout = iter(["arbitor\n"])
+        mock_proc.wait.return_value = 0
+        mock_popen.return_value = mock_proc
+
+        manager = DockerContainerManager(
+            container_name="arbitor",
+            compose_file="arbitor.yml",
+            label="Arbitor",
+        )
+        result = manager.delete_container()
+
+        self.assertEqual(
+            result,
+            {
+                "status": "deleted",
+                "container_name": "arbitor",
+                "deleted": True,
+            },
+        )
+        mock_popen.assert_called_once_with(
+            ["docker", "rm", "-f", "arbitor"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+
+    @patch("app.core.command_runner.subprocess.Popen")
+    @patch("app.managers.container.subprocess.run")
+    def test_delete_arbitor_skips_when_missing(self, mock_run, mock_popen):
+        mock_run.return_value = MagicMock(
+            returncode=1,
+            stdout="",
+            stderr="Error: No such object: arbitor\n",
+        )
+        manager = DockerContainerManager(
+            container_name="arbitor",
+            compose_file="arbitor.yml",
+            label="Arbitor",
+        )
+
+        result = manager.delete_container()
+
+        self.assertEqual(
+            result,
+            {
+                "status": "not_found",
+                "container_name": "arbitor",
+                "deleted": False,
+            },
+        )
+        mock_popen.assert_not_called()
+
+
+class TestKeepalivedManager(unittest.TestCase):
+    @patch("app.core.command_runner.subprocess.Popen")
+    @patch("app.managers.keepalived.os.geteuid", return_value=1000)
+    def test_restart_uses_sudo_when_not_root(self, _mock_euid, mock_popen):
+        mock_proc = MagicMock()
+        mock_proc.stdout = iter([])
+        mock_proc.wait.return_value = 0
+        mock_popen.return_value = mock_proc
+
+        manager = KeepalivedManager(service_name="keepalived")
+        result = manager.restart()
+
+        self.assertEqual(
+            result,
+            {"status": "restarted", "service_name": "keepalived"},
+        )
+        mock_popen.assert_called_once_with(
+            ["sudo", "-n", "systemctl", "restart", "keepalived"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+
+    @patch("app.core.command_runner.subprocess.Popen")
+    def test_restart_without_sudo_when_disabled(self, mock_popen):
+        mock_proc = MagicMock()
+        mock_proc.stdout = iter([])
+        mock_proc.wait.return_value = 0
+        mock_popen.return_value = mock_proc
+
+        manager = KeepalivedManager(service_name="keepalived", use_sudo=False)
+        result = manager.restart()
+
+        self.assertEqual(result["status"], "restarted")
+        mock_popen.assert_called_once_with(
+            ["systemctl", "restart", "keepalived"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+
+
+class TestMongoReplicaSetManager(unittest.TestCase):
+    def test_build_init_config_uses_self_node_only(self):
+        manager = MongoReplicaSetManager(
+            self_node_ip="192.168.6.251",
+            other_node_ip="192.168.6.252",
+            mongo_port=27017,
+            arbitor_port=27018,
+            default_rs_name="rs0",
+        )
+
+        config = manager.build_init_config()
+
+        self.assertEqual(
+            config,
+            {
+                "_id": "rs0",
+                "members": [{"_id": 0, "host": "192.168.6.251:27017"}],
+            },
+        )
+
+    def test_default_peer_members_include_other_node_and_arbitor(self):
+        manager = MongoReplicaSetManager(
+            self_node_ip="192.168.6.251",
+            other_node_ip="192.168.6.252",
+            mongo_port=27017,
+            arbitor_port=27018,
+        )
+        members = manager._default_peer_members()
+        self.assertEqual(
+            [(m.host, m.arbiter_only) for m in members],
+            [
+                ("192.168.6.252:27017", False),
+                ("192.168.6.252:27018", True),
+            ],
+        )
+
+        override_manager = MongoReplicaSetManager(
+            self_node_ip="192.168.6.251",
+            other_node_ip="192.168.6.252",
+            arbitor_node_ip="192.168.6.253",
+        )
+        self.assertEqual(
+            override_manager._default_peer_members()[1].host,
+            "192.168.6.253:27018",
+        )
+
+    @patch("app.managers.replica_set.MongoClient")
+    @patch.object(MongoReplicaSetManager, "_find_unreachable_members", return_value=[])
+    def test_initiate_runs_replset_initiate_with_self_node(
+        self, _mock_reach, mock_client_cls
+    ):
+        mock_client = MagicMock()
+        mock_client_cls.return_value = mock_client
+        mock_client.admin.command.side_effect = [
+            OperationFailure("no replset config has been received", code=94),
+            {"ok": 1},
+        ]
+
+        manager = MongoReplicaSetManager(
+            uri="mongodb://localhost:27017",
+            username="nido",
+            password="nido@123",
+            self_node_ip="192.168.1.6",
+            other_node_ip="192-168-5-249",
+        )
+        result = manager.initiate()
+
+        self.assertEqual(
+            result,
+            {
+                "status": "initialized",
+                "rs_name": "rs0",
+                "members": [{"_id": 0, "host": "192.168.1.6:27017"}],
+            },
+        )
+        mock_client_cls.assert_called_once_with(
+            "mongodb://localhost:27017",
+            serverSelectionTimeoutMS=15000,
+            connectTimeoutMS=15000,
+            socketTimeoutMS=15000,
+            directConnection=True,
+            username="nido",
+            password="nido@123",
+            authSource="admin",
+        )
+        self.assertEqual(
+            mock_client.admin.command.call_args_list[0].args,
+            ("replSetGetStatus",),
+        )
+        self.assertEqual(
+            mock_client.admin.command.call_args_list[1].args,
+            (
+                "replSetInitiate",
+                {"_id": "rs0", "members": [{"_id": 0, "host": "192.168.1.6:27017"}]},
+            ),
+        )
+        mock_client.close.assert_called_once()
+
+    @patch("app.managers.replica_set.MongoClient")
+    @patch.object(MongoReplicaSetManager, "_find_unreachable_members", return_value=[])
+    def test_initiate_returns_already_initialized_when_active(
+        self, _mock_reach, mock_client_cls
+    ):
+        mock_client = MagicMock()
+        mock_client_cls.return_value = mock_client
+        mock_client.admin.command.return_value = {"set": "rs0", "ok": 1}
+
+        manager = MongoReplicaSetManager(
+            self_node_ip="192.168.1.6",
+            other_node_ip="192-168-5-249",
+        )
+        result = manager.initiate()
+
+        self.assertEqual(result["status"], "already_initialized")
+        self.assertEqual(result["rs_name"], "rs0")
+        mock_client.admin.command.assert_called_once_with("replSetGetStatus")
+        mock_client.close.assert_called_once()
+
+    @patch("app.managers.replica_set.MongoClient")
+    @patch.object(MongoReplicaSetManager, "_find_unreachable_members", return_value=[])
+    def test_initiate_raises_when_in_progress_not_yet_initialized(
+        self, _mock_reach, mock_client_cls
+    ):
+        mock_client = MagicMock()
+        mock_client_cls.return_value = mock_client
+        mock_client.admin.command.side_effect = [
+            OperationFailure("no replset config has been received", code=94),
+            OperationFailure("already initialized", code=23),
+            OperationFailure("no replset config has been received", code=94),
+        ]
+
+        manager = MongoReplicaSetManager(
+            self_node_ip="192.168.1.6",
+            other_node_ip="192-168-5-249",
+        )
+        with self.assertRaises(RuntimeError):
+            manager.initiate()
+
+        mock_client.close.assert_called_once()
+
+    @patch("app.managers.replica_set.MongoClient")
+    @patch.object(MongoReplicaSetManager, "_find_unreachable_members", return_value=[])
+    def test_add_members_reconfigures_existing_replica_set(
+        self, _mock_reach, mock_client_cls
+    ):
+        mock_client = MagicMock()
+        mock_client_cls.return_value = mock_client
+        mock_client.admin.command.side_effect = [
+            {
+                "config": {
+                    "_id": "rs0",
+                    "version": 1,
+                    "members": [{"_id": 0, "host": "192.168.1.6:27017"}],
+                }
+            },
+            {"ok": 1},
+        ]
+
+        manager = MongoReplicaSetManager(
+            self_node_ip="192.168.1.6",
+            other_node_ip="192-168-5-249",
+        )
+        result = manager.add_members()
+
+        self.assertEqual(result["status"], "updated")
+        self.assertEqual(result["rs_name"], "rs0")
+        self.assertEqual(
+            result["added_members"],
+            [
+                {"_id": 1, "host": "192-168-5-249:27017"},
+                {"_id": 2, "host": "192-168-5-249:27018", "arbiterOnly": True},
+            ],
+        )
+        reconfig_call = mock_client.admin.command.call_args_list[1].args
+        self.assertEqual(reconfig_call[0], "replSetReconfig")
+        self.assertEqual(reconfig_call[1]["version"], 2)
+        self.assertEqual(len(reconfig_call[1]["members"]), 3)
+        mock_client.close.assert_called_once()
+
+    @patch("app.managers.replica_set.MongoClient")
+    def test_add_members_returns_already_configured_when_present(self, mock_client_cls):
+        mock_client = MagicMock()
+        mock_client_cls.return_value = mock_client
+        mock_client.admin.command.return_value = {
+            "config": {
+                "_id": "rs0",
+                "version": 2,
+                "members": [
+                    {"_id": 0, "host": "192.168.1.6:27017"},
+                    {"_id": 1, "host": "192-168-5-249:27017"},
+                    {"_id": 2, "host": "192-168-5-249:27018", "arbiterOnly": True},
+                ],
+            }
+        }
+
+        manager = MongoReplicaSetManager(
+            self_node_ip="192.168.1.6",
+            other_node_ip="192-168-5-249",
+        )
+        result = manager.add_members()
+
+        self.assertEqual(result["status"], "already_configured")
+        self.assertEqual(result["added_members"], [])
+        mock_client.admin.command.assert_called_once_with("replSetGetConfig")
+        mock_client.close.assert_called_once()
+
+    @patch("app.managers.replica_set.MongoClient")
+    @patch.object(
+        MongoReplicaSetManager,
+        "_find_unreachable_members",
+        return_value=["192-168-5-249:27017"],
+    )
+    def test_add_members_raises_when_peer_unreachable(self, _mock_reach, mock_client_cls):
+        mock_client = MagicMock()
+        mock_client_cls.return_value = mock_client
+        mock_client.admin.command.return_value = {
+            "config": {
+                "_id": "rs0",
+                "version": 1,
+                "members": [{"_id": 0, "host": "192.168.1.6:27017"}],
+            }
+        }
+
+        manager = MongoReplicaSetManager(
+            self_node_ip="192.168.1.6",
+            other_node_ip="192-168-5-249",
+        )
+        with self.assertRaises(RuntimeError) as ctx:
+            manager.add_members()
+
+        self.assertIn("192-168-5-249:27017", str(ctx.exception))
+        mock_client.close.assert_called_once()

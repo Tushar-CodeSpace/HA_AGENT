@@ -1,7 +1,7 @@
 import subprocess
 import threading
 
-from logger import log
+from app.core.logger import log
 
 
 def run_logged_command(cmd: list[str], timeout: int) -> None:
