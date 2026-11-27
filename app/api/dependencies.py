@@ -7,10 +7,10 @@ from pymongo.errors import PyMongoError
 
 from app.core.config import settings
 from app.core.logger import log
+from app.managers.cluster_sync import PrimaryClusterSync, SecondaryClusterSync
 from app.managers.container import DockerContainerManager
 from app.managers.keepalived import KeepalivedManager
 from app.managers.replica_set import MongoReplicaSetManager
-from app.managers.secondary_sync import SecondaryClusterSync
 from app.monitors.mongo import MongoMonitor
 from app.monitors.vip import VIPMonitor
 

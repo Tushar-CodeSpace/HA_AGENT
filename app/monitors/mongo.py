@@ -45,6 +45,26 @@ def build_mongo_client_kwargs(
     return kwargs
 
 
+def is_mongo_uri_reachable(uri: str, timeout_ms: int = 1000) -> bool:
+    """Fail fast on closed ports instead of waiting on PyMongo's retry loop."""
+    try:
+        parsed = parse_uri(uri)
+    except Exception:
+        return True
+
+    if parsed["fqdn"] is not None or not parsed["nodelist"]:
+        return True
+
+    timeout_s = max(timeout_ms / 1000.0, 0.1)
+    for host, port in parsed["nodelist"]:
+        try:
+            with socket.create_connection((host, port), timeout=timeout_s):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 class MongoMonitor:
     """Monitors whether the configured MongoDB instance is a writable primary."""
 
@@ -62,18 +82,7 @@ class MongoMonitor:
 
     def _is_tcp_reachable(self) -> bool:
         """Fail fast on closed ports instead of waiting on PyMongo's retry loop."""
-        parsed = self._parse_uri()
-        if parsed is None or parsed["fqdn"] is not None or not parsed["nodelist"]:
-            return True
-
-        timeout_s = max(self.timeout_ms / 1000.0, 0.1)
-        for host, port in parsed["nodelist"]:
-            try:
-                with socket.create_connection((host, port), timeout=timeout_s):
-                    return True
-            except OSError:
-                continue
-        return False
+        return is_mongo_uri_reachable(self.uri, self.timeout_ms)
 
     def _get_client(self) -> MongoClient:
         if self._client is None:

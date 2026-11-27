@@ -6,7 +6,7 @@ from pymongo import MongoClient
 from pymongo.errors import OperationFailure
 
 from app.core.logger import log
-from app.monitors.mongo import build_mongo_client_kwargs
+from app.monitors.mongo import build_mongo_client_kwargs, is_mongo_uri_reachable
 
 
 class ReplicaSetMember(BaseModel):
@@ -134,7 +134,14 @@ class MongoReplicaSetManager:
                 unreachable.append(host_port)
         return unreachable
 
+    def _is_local_mongo_reachable(self) -> bool:
+        return is_mongo_uri_reachable(self.uri, min(self.timeout_ms, 1000))
+
     def _connect(self) -> MongoClient:
+        if not self._is_local_mongo_reachable():
+            raise RuntimeError(
+                f"Local MongoDB is not reachable at {self.uri}; start mongo first"
+            )
         kwargs = build_mongo_client_kwargs(
             self.uri,
             max(self.timeout_ms, 15000),

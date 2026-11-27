@@ -18,7 +18,7 @@ class SecondaryClusterSync:
         self_node_ip: str = "",
         mongo_port: int = 27017,
         arbitor_port: int = 27018,
-        request_timeout: float = 15.0,
+        request_timeout: float = 30.0,
     ):
         self.mongo_container = mongo_container
         self.arbitor_container = arbitor_container

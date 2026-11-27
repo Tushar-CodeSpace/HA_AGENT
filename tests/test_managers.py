@@ -330,9 +330,26 @@ class TestMongoReplicaSetManager(unittest.TestCase):
         )
 
     @patch("app.managers.replica_set.MongoClient")
+    @patch.object(MongoReplicaSetManager, "_is_local_mongo_reachable", return_value=False)
+    def test_connect_fails_fast_when_local_mongo_unreachable(
+        self, _mock_local_reach, mock_client_cls
+    ):
+        manager = MongoReplicaSetManager(
+            uri="mongodb://localhost:27017",
+            self_node_ip="192.168.1.6",
+            other_node_ip="192-168-5-249",
+        )
+        with self.assertRaises(RuntimeError) as ctx:
+            manager.add_members()
+
+        self.assertIn("Local MongoDB is not reachable", str(ctx.exception))
+        mock_client_cls.assert_not_called()
+
+    @patch("app.managers.replica_set.MongoClient")
+    @patch.object(MongoReplicaSetManager, "_is_local_mongo_reachable", return_value=True)
     @patch.object(MongoReplicaSetManager, "_find_unreachable_members", return_value=[])
     def test_initiate_runs_replset_initiate_with_self_node(
-        self, _mock_reach, mock_client_cls
+        self, _mock_reach, _mock_local_reach, mock_client_cls
     ):
         mock_client = MagicMock()
         mock_client_cls.return_value = mock_client
@@ -382,9 +399,10 @@ class TestMongoReplicaSetManager(unittest.TestCase):
         mock_client.close.assert_called_once()
 
     @patch("app.managers.replica_set.MongoClient")
+    @patch.object(MongoReplicaSetManager, "_is_local_mongo_reachable", return_value=True)
     @patch.object(MongoReplicaSetManager, "_find_unreachable_members", return_value=[])
     def test_initiate_returns_already_initialized_when_active(
-        self, _mock_reach, mock_client_cls
+        self, _mock_reach, _mock_local_reach, mock_client_cls
     ):
         mock_client = MagicMock()
         mock_client_cls.return_value = mock_client
@@ -402,9 +420,10 @@ class TestMongoReplicaSetManager(unittest.TestCase):
         mock_client.close.assert_called_once()
 
     @patch("app.managers.replica_set.MongoClient")
+    @patch.object(MongoReplicaSetManager, "_is_local_mongo_reachable", return_value=True)
     @patch.object(MongoReplicaSetManager, "_find_unreachable_members", return_value=[])
     def test_initiate_raises_when_in_progress_not_yet_initialized(
-        self, _mock_reach, mock_client_cls
+        self, _mock_reach, _mock_local_reach, mock_client_cls
     ):
         mock_client = MagicMock()
         mock_client_cls.return_value = mock_client
@@ -424,9 +443,10 @@ class TestMongoReplicaSetManager(unittest.TestCase):
         mock_client.close.assert_called_once()
 
     @patch("app.managers.replica_set.MongoClient")
+    @patch.object(MongoReplicaSetManager, "_is_local_mongo_reachable", return_value=True)
     @patch.object(MongoReplicaSetManager, "_find_unreachable_members", return_value=[])
     def test_add_members_reconfigures_existing_replica_set(
-        self, _mock_reach, mock_client_cls
+        self, _mock_reach, _mock_local_reach, mock_client_cls
     ):
         mock_client = MagicMock()
         mock_client_cls.return_value = mock_client
@@ -463,7 +483,10 @@ class TestMongoReplicaSetManager(unittest.TestCase):
         mock_client.close.assert_called_once()
 
     @patch("app.managers.replica_set.MongoClient")
-    def test_add_members_returns_already_configured_when_present(self, mock_client_cls):
+    @patch.object(MongoReplicaSetManager, "_is_local_mongo_reachable", return_value=True)
+    def test_add_members_returns_already_configured_when_present(
+        self, _mock_local_reach, mock_client_cls
+    ):
         mock_client = MagicMock()
         mock_client_cls.return_value = mock_client
         mock_client.admin.command.return_value = {
@@ -490,12 +513,15 @@ class TestMongoReplicaSetManager(unittest.TestCase):
         mock_client.close.assert_called_once()
 
     @patch("app.managers.replica_set.MongoClient")
+    @patch.object(MongoReplicaSetManager, "_is_local_mongo_reachable", return_value=True)
     @patch.object(
         MongoReplicaSetManager,
         "_find_unreachable_members",
         return_value=["192-168-5-249:27017"],
     )
-    def test_add_members_raises_when_peer_unreachable(self, _mock_reach, mock_client_cls):
+    def test_add_members_raises_when_peer_unreachable(
+        self, _mock_reach, _mock_local_reach, mock_client_cls
+    ):
         mock_client = MagicMock()
         mock_client_cls.return_value = mock_client
         mock_client.admin.command.return_value = {
