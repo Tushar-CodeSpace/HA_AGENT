@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     ARBITOR_NODE_IP: str = ""
     PING_INTERVAL: int = 5
     PING_FAILURE_THRESHOLD: int = 3
+    DB_FAILURE_THRESHOLD: int = 3
+    FAILOVER_COOLDOWN_SECONDS: int = 30
     VIP_ADDRESS: str = ""
 
     WEB_SERVER_HOST: str = "0.0.0.0"

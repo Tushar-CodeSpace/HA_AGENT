@@ -95,6 +95,17 @@ class MongoMonitor:
             self._is_primary = False
             log.warning(f"MongoDB health check failed: {reason}")
 
+    def is_healthy(self) -> bool:
+        """Return True if the target MongoDB node responds with ok=1 to hello."""
+        if not self._is_tcp_reachable():
+            return False
+
+        try:
+            hello = self._get_client().admin.command("hello")
+            return bool(hello.get("ok", 0) == 1)
+        except PyMongoError:
+            return False
+
     def is_primary(self) -> bool:
         """Return True if the target MongoDB node reports isWritablePrimary."""
         if not self._is_tcp_reachable():

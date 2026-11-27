@@ -21,6 +21,11 @@ class NodeMonitor:
         self.failure_count = 0
         self._is_online: bool | None = None
 
+    @property
+    def is_online(self) -> bool:
+        """Return True when the latest ping check succeeded."""
+        return self._is_online is True
+
     def ping(self) -> bool:
         """Return True if the peer node responds to a single ICMP ping."""
         try:

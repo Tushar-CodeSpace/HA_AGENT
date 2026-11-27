@@ -15,6 +15,7 @@ from app.core.config import Settings
 from app.managers.container import DockerContainerManager
 from app.managers.keepalived import KeepalivedManager
 from app.managers.cluster_sync import PrimaryClusterSync, SecondaryClusterSync
+from app.managers.failover import PrimaryFailoverManager
 from app.managers.replica_set import (
     MongoReplicaSetManager,
     ReplicaSetAddMembersRequest,
@@ -52,6 +53,8 @@ class TestPrimaryWebServer(unittest.TestCase):
         web_server = MagicMock(spec=WebServer)
         secondary_sync = MagicMock(spec=SecondaryClusterSync)
         primary_sync = MagicMock(spec=PrimaryClusterSync)
+        primary_sync.ensure_mongo.return_value = "healthy"
+        primary_failover = MagicMock(spec=PrimaryFailoverManager)
 
         role = run_cycle(
             vip_monitor,
@@ -59,6 +62,7 @@ class TestPrimaryWebServer(unittest.TestCase):
             web_server,
             secondary_sync=secondary_sync,
             primary_sync=primary_sync,
+            primary_failover=primary_failover,
         )
 
         self.assertEqual(role, NodeRole.PRIMARY)
@@ -68,6 +72,7 @@ class TestPrimaryWebServer(unittest.TestCase):
         primary_sync.ensure_mongo.assert_called_once()
         secondary_sync.ensure_synced.assert_not_called()
         node_monitor.check_node.assert_called_once_with(role=NodeRole.PRIMARY)
+        primary_failover.check_and_failover.assert_called_once_with("healthy")
 
     def test_run_cycle_stops_web_server_when_secondary(self):
         vip_monitor = MagicMock(spec=VIPMonitor)
@@ -76,6 +81,7 @@ class TestPrimaryWebServer(unittest.TestCase):
         web_server = MagicMock(spec=WebServer)
         secondary_sync = MagicMock(spec=SecondaryClusterSync)
         primary_sync = MagicMock(spec=PrimaryClusterSync)
+        primary_failover = MagicMock(spec=PrimaryFailoverManager)
 
         role = run_cycle(
             vip_monitor,
@@ -83,12 +89,14 @@ class TestPrimaryWebServer(unittest.TestCase):
             web_server,
             secondary_sync=secondary_sync,
             primary_sync=primary_sync,
+            primary_failover=primary_failover,
         )
 
         self.assertEqual(role, NodeRole.SECONDARY)
         web_server.start.assert_not_called()
         web_server.stop.assert_called_once()
         primary_sync.reset.assert_called_once()
+        primary_failover.reset.assert_called_once()
         secondary_sync.ensure_synced.assert_called_once()
         secondary_sync.reset.assert_not_called()
         node_monitor.check_node.assert_called_once_with(role=NodeRole.SECONDARY)

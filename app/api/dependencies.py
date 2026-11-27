@@ -9,9 +9,11 @@ from app.core.config import settings
 from app.core.logger import log
 from app.managers.cluster_sync import PrimaryClusterSync, SecondaryClusterSync
 from app.managers.container import DockerContainerManager
+from app.managers.failover import PrimaryFailoverManager
 from app.managers.keepalived import KeepalivedManager
 from app.managers.replica_set import MongoReplicaSetManager
 from app.monitors.mongo import MongoMonitor
+from app.monitors.node import NodeMonitor
 from app.monitors.vip import VIPMonitor
 
 
@@ -31,6 +33,15 @@ def create_default_vip_monitor() -> VIPMonitor | None:
 def create_default_mongo_monitor() -> MongoMonitor:
     return MongoMonitor(
         uri=settings.MONGO_URI,
+        timeout_ms=settings.MONGO_TIMEOUT_MS,
+    )
+
+
+def create_default_peer_mongo_monitor() -> MongoMonitor | None:
+    if not settings.OTHER_NODE_IP:
+        return None
+    return MongoMonitor(
+        uri=f"mongodb://{settings.OTHER_NODE_IP}:{settings.MONGO_PORT}",
         timeout_ms=settings.MONGO_TIMEOUT_MS,
     )
 
@@ -95,6 +106,22 @@ def create_default_secondary_sync() -> SecondaryClusterSync:
         self_node_ip=settings.SELF_NODE_IP,
         mongo_port=settings.MONGO_PORT,
         arbitor_port=settings.ARBITOR_PORT,
+    )
+
+
+def create_default_primary_failover(
+    local_mongo_monitor: MongoMonitor,
+    peer_mongo_monitor: MongoMonitor | None,
+    node_monitor: NodeMonitor,
+) -> PrimaryFailoverManager:
+    return PrimaryFailoverManager(
+        mongo_container=create_default_mongo_container_manager(),
+        local_mongo_monitor=local_mongo_monitor,
+        peer_mongo_monitor=peer_mongo_monitor,
+        node_monitor=node_monitor,
+        keepalived_manager=create_default_keepalived_manager(),
+        failure_threshold=settings.DB_FAILURE_THRESHOLD,
+        cooldown_seconds=settings.FAILOVER_COOLDOWN_SECONDS,
     )
 
 

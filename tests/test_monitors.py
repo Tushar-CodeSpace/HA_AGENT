@@ -156,6 +156,11 @@ class TestMongoMonitor(unittest.TestCase):
 
         mock_client.admin.command.side_effect = ConnectionFailure("unreachable")
         self.assertFalse(monitor.is_primary())
+        self.assertFalse(monitor.is_healthy())
+
+        mock_client.admin.command.side_effect = None
+        mock_client.admin.command.return_value = {"ok": 1.0, "secondary": True}
+        self.assertTrue(monitor.is_healthy())
 
         monitor.close()
         mock_client.close.assert_called_once()

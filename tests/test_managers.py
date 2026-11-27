@@ -9,8 +9,11 @@ from pymongo.errors import OperationFailure
 
 from app.managers.cluster_sync import PrimaryClusterSync, SecondaryClusterSync
 from app.managers.container import ContainerHealth, DockerContainerManager
+from app.managers.failover import PrimaryFailoverManager
 from app.managers.keepalived import KeepalivedManager
 from app.managers.replica_set import MongoReplicaSetManager
+from app.monitors.mongo import MongoMonitor
+from app.monitors.node import NodeMonitor
 
 
 class TestMongoContainerManager(unittest.TestCase):
@@ -750,3 +753,69 @@ class TestContainerHealthAndSecondarySync(unittest.TestCase):
         # Subsequent healthy cycles do not re-call initiate()
         self.assertEqual(sync.ensure_mongo(), "healthy")
         self.assertEqual(replica_set_manager.initiate.call_count, 1)
+
+
+class TestPrimaryFailoverManager(unittest.TestCase):
+    def _build_failover(self, threshold: int = 2, cooldown: int = 30):
+        mongo_container = MagicMock(spec=DockerContainerManager)
+        local_mongo = MagicMock(spec=MongoMonitor)
+        peer_mongo = MagicMock(spec=MongoMonitor)
+        node_monitor = MagicMock(spec=NodeMonitor)
+        keepalived = MagicMock(spec=KeepalivedManager)
+        failover = PrimaryFailoverManager(
+            mongo_container=mongo_container,
+            local_mongo_monitor=local_mongo,
+            peer_mongo_monitor=peer_mongo,
+            node_monitor=node_monitor,
+            keepalived_manager=keepalived,
+            failure_threshold=threshold,
+            cooldown_seconds=cooldown,
+        )
+        return failover, mongo_container, local_mongo, peer_mongo, node_monitor, keepalived
+
+    def test_restarts_keepalived_when_local_db_unhealthy_and_peer_healthy(self):
+        failover, _mc, local_mongo, peer_mongo, node_mon, keepalived = self._build_failover(
+            threshold=2, cooldown=60
+        )
+        local_mongo.is_healthy.return_value = False
+        node_mon.is_online = True
+        peer_mongo.is_healthy.return_value = True
+
+        self.assertFalse(failover.check_and_failover("healthy"))
+        keepalived.restart.assert_not_called()
+
+        self.assertTrue(failover.check_and_failover("healthy"))
+        keepalived.restart.assert_called_once()
+
+        # Within cooldown: even after hitting threshold again, does not spam restart
+        self.assertFalse(failover.check_and_failover("healthy"))
+        self.assertFalse(failover.check_and_failover("healthy"))
+        keepalived.restart.assert_called_once()
+
+    def test_skips_restart_when_peer_node_or_db_unhealthy(self):
+        failover, _mc, local_mongo, peer_mongo, node_mon, keepalived = self._build_failover(
+            threshold=1
+        )
+        local_mongo.is_healthy.return_value = False
+
+        node_mon.is_online = False
+        peer_mongo.is_healthy.return_value = True
+        self.assertFalse(failover.check_and_failover("healthy"))
+        keepalived.restart.assert_not_called()
+
+        node_mon.is_online = True
+        peer_mongo.is_healthy.return_value = False
+        self.assertFalse(failover.check_and_failover("healthy"))
+        keepalived.restart.assert_not_called()
+
+    def test_waits_without_failover_while_container_starting(self):
+        failover, mc, _local_mongo, _peer_mongo, _node_mon, keepalived = self._build_failover(
+            threshold=1
+        )
+        mc.get_health.return_value = ContainerHealth(
+            exists=True, running=True, healthy=False, health_status="starting"
+        )
+
+        self.assertFalse(failover.check_and_failover("waiting_health"))
+        self.assertEqual(failover.failure_count, 0)
+        keepalived.restart.assert_not_called()
