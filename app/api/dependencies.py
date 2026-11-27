@@ -77,6 +77,7 @@ def create_default_keepalived_manager() -> KeepalivedManager:
 def create_default_primary_sync() -> PrimaryClusterSync:
     return PrimaryClusterSync(
         mongo_container=create_default_mongo_container_manager(),
+        replica_set_manager=create_default_mongo_replica_set_manager(),
     )
 
 

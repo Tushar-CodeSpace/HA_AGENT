@@ -5,6 +5,7 @@ import urllib.request
 
 from app.core.logger import log
 from app.managers.container import ContainerHealth, DockerContainerManager
+from app.managers.replica_set import MongoReplicaSetManager
 
 
 class _ContainerSyncBase:
@@ -52,17 +53,32 @@ class _ContainerSyncBase:
 
 
 class PrimaryClusterSync(_ContainerSyncBase):
-    """Ensures local mongo (only, not arbitor) is running and healthy on PRIMARY."""
+    """Ensures local mongo (only, not arbitor) is healthy and RS-initialized on PRIMARY."""
 
-    def __init__(self, mongo_container: DockerContainerManager):
+    def __init__(
+        self,
+        mongo_container: DockerContainerManager,
+        replica_set_manager: MongoReplicaSetManager | None = None,
+    ):
         super().__init__()
         self.mongo_container = mongo_container
+        self.replica_set_manager = replica_set_manager
+        self._replica_set_ready = False
+
+    def reset(self) -> None:
+        """Reset cached health and replica-set initialization state."""
+        super().reset()
+        self._replica_set_ready = False
+
+    def _on_container_restarted(self) -> None:
+        self._replica_set_ready = False
 
     def ensure_mongo(self) -> str:
-        """Check local mongo health and spin it up if missing/stopped."""
+        """Check local mongo health, spin it up if needed, and initiate replica set."""
         try:
             health = self._ensure_container_running(self.mongo_container, "PRIMARY")
         except Exception as exc:
+            self._replica_set_ready = False
             self._set_state(
                 f"container_error:{exc}",
                 f"Failed to check/start primary mongo container: {exc}",
@@ -71,12 +87,31 @@ class PrimaryClusterSync(_ContainerSyncBase):
             return "container_error"
 
         if not health.healthy:
+            self._replica_set_ready = False
             self._set_state(
                 f"waiting:{health.health_status}",
                 f"Waiting for primary mongo container to become healthy (mongo={health.health_status})",
                 warn=health.health_status == "unhealthy",
             )
             return "waiting_health"
+
+        if self.replica_set_manager is not None and not self._replica_set_ready:
+            try:
+                result = self.replica_set_manager.initiate()
+                self._replica_set_ready = True
+                status = result.get("status", "ok")
+                self._set_state(
+                    "healthy_rs",
+                    f"Primary mongo is healthy and replica set ready ({status})",
+                )
+            except Exception as exc:
+                self._set_state(
+                    f"rs_init_error:{exc}",
+                    f"Primary mongo is healthy but replica set initialization failed: {exc}",
+                    warn=True,
+                )
+                return "rs_init_error"
+            return "healthy"
 
         self._set_state(
             "healthy",

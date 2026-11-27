@@ -678,12 +678,28 @@ class TestContainerHealthAndSecondarySync(unittest.TestCase):
             ContainerHealth(exists=False, running=False, healthy=False, health_status="missing"),
             ContainerHealth(exists=True, running=True, healthy=False, health_status="starting"),
             ContainerHealth(exists=True, running=True, healthy=True, health_status="healthy"),
+            ContainerHealth(exists=True, running=True, healthy=True, health_status="healthy"),
         ]
+        replica_set_manager = MagicMock(spec=MongoReplicaSetManager)
+        replica_set_manager.initiate.return_value = {
+            "status": "initialized",
+            "rs_name": "rs0",
+            "members": [{"_id": 0, "host": "192.168.6.251:27017"}],
+        }
 
-        sync = PrimaryClusterSync(mongo_container=mongo_container)
+        sync = PrimaryClusterSync(
+            mongo_container=mongo_container,
+            replica_set_manager=replica_set_manager,
+        )
 
         self.assertEqual(sync.ensure_mongo(), "waiting_health")
         mongo_container.start_container.assert_called_once()
+        replica_set_manager.initiate.assert_not_called()
 
         self.assertEqual(sync.ensure_mongo(), "healthy")
         self.assertEqual(mongo_container.start_container.call_count, 1)
+        replica_set_manager.initiate.assert_called_once()
+
+        # Subsequent healthy cycles do not re-call initiate()
+        self.assertEqual(sync.ensure_mongo(), "healthy")
+        self.assertEqual(replica_set_manager.initiate.call_count, 1)
