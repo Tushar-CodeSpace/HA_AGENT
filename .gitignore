@@ -8,3 +8,8 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Local environment secrets/overrides
+.env
+.env.*
+!.env.example
