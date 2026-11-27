@@ -1,0 +1,53 @@
+services:
+  mongo:
+    image: mongo:7
+    container_name: mongo
+    restart: unless-stopped
+
+    entrypoint:
+      - bash
+      - -c
+      - |
+        rm -f /etc/mongo-keyfile
+        printf '%s\n' "$${MONGO_KEYFILE_SECRET:-bmlkby1oYS1yZXBsaWNhLXNldC1rZXlmaWxlLXNlY3JldA==}" > /etc/mongo-keyfile
+        chown mongodb:mongodb /etc/mongo-keyfile
+        chmod 400 /etc/mongo-keyfile
+        exec docker-entrypoint.sh mongod --bind_ip_all --wiredTigerCacheSizeGB 4 --replSet "$${MONGO_REPLICA_SET_NAME:-rs0}" --keyFile /etc/mongo-keyfile
+
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: nido
+      MONGO_INITDB_ROOT_PASSWORD: "nido@123"
+      MONGO_REPLICA_SET_NAME: rs0
+      MONGO_KEYFILE_SECRET: "bmlkby1oYS1yZXBsaWNhLXNldC1rZXlmaWxlLXNlY3JldA=="
+      TZ: Asia/Kolkata
+
+    ports:
+      - "27017:27017"
+
+    volumes:
+      - mongo_data:/data/db
+
+    networks:
+      - mongo_network
+
+    ulimits:
+      nofile:
+        soft: 1048576
+        hard: 1048576
+
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "mongosh --quiet -u nido -p 'nido@123' --authenticationDatabase admin --eval 'db.adminCommand({ ping: 1 }).ok' | grep 1"
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+volumes:
+  mongo_data:
+
+networks:
+  mongo_network:
