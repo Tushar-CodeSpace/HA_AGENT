@@ -14,12 +14,12 @@ from app.api.server import WebServer, create_app
 from app.core.config import Settings
 from app.managers.container import DockerContainerManager
 from app.managers.keepalived import KeepalivedManager
+from app.managers.cluster_sync import PrimaryClusterSync, SecondaryClusterSync
 from app.managers.replica_set import (
     MongoReplicaSetManager,
     ReplicaSetAddMembersRequest,
     ReplicaSetInitRequest,
 )
-from app.managers.secondary_sync import SecondaryClusterSync
 from app.monitors.mongo import MongoMonitor
 from app.monitors.node import NodeMonitor
 from app.monitors.vip import NodeRole, VIPMonitor
@@ -51,13 +51,21 @@ class TestPrimaryWebServer(unittest.TestCase):
         node_monitor = MagicMock(spec=NodeMonitor)
         web_server = MagicMock(spec=WebServer)
         secondary_sync = MagicMock(spec=SecondaryClusterSync)
+        primary_sync = MagicMock(spec=PrimaryClusterSync)
 
-        role = run_cycle(vip_monitor, node_monitor, web_server, secondary_sync)
+        role = run_cycle(
+            vip_monitor,
+            node_monitor,
+            web_server,
+            secondary_sync=secondary_sync,
+            primary_sync=primary_sync,
+        )
 
         self.assertEqual(role, NodeRole.PRIMARY)
         web_server.start.assert_called_once()
         web_server.stop.assert_not_called()
         secondary_sync.reset.assert_called_once()
+        primary_sync.ensure_mongo.assert_called_once()
         secondary_sync.ensure_synced.assert_not_called()
         node_monitor.check_node.assert_called_once_with(role=NodeRole.PRIMARY)
 
@@ -67,12 +75,20 @@ class TestPrimaryWebServer(unittest.TestCase):
         node_monitor = MagicMock(spec=NodeMonitor)
         web_server = MagicMock(spec=WebServer)
         secondary_sync = MagicMock(spec=SecondaryClusterSync)
+        primary_sync = MagicMock(spec=PrimaryClusterSync)
 
-        role = run_cycle(vip_monitor, node_monitor, web_server, secondary_sync)
+        role = run_cycle(
+            vip_monitor,
+            node_monitor,
+            web_server,
+            secondary_sync=secondary_sync,
+            primary_sync=primary_sync,
+        )
 
         self.assertEqual(role, NodeRole.SECONDARY)
         web_server.start.assert_not_called()
         web_server.stop.assert_called_once()
+        primary_sync.reset.assert_called_once()
         secondary_sync.ensure_synced.assert_called_once()
         secondary_sync.reset.assert_not_called()
         node_monitor.check_node.assert_called_once_with(role=NodeRole.SECONDARY)

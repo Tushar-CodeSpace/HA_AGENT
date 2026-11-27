@@ -7,10 +7,10 @@ import urllib.error
 
 from pymongo.errors import OperationFailure
 
+from app.managers.cluster_sync import PrimaryClusterSync, SecondaryClusterSync
 from app.managers.container import ContainerHealth, DockerContainerManager
 from app.managers.keepalived import KeepalivedManager
 from app.managers.replica_set import MongoReplicaSetManager
-from app.managers.secondary_sync import SecondaryClusterSync
 
 
 class TestMongoContainerManager(unittest.TestCase):
@@ -574,7 +574,7 @@ class TestContainerHealthAndSecondarySync(unittest.TestCase):
             ContainerHealth(exists=True, running=True, healthy=True, health_status="healthy"),
         )
 
-    @patch("app.managers.secondary_sync.urllib.request.urlopen")
+    @patch("app.managers.cluster_sync.urllib.request.urlopen")
     def test_secondary_sync_spins_up_waits_for_health_and_registers_once(
         self, mock_urlopen
     ):
@@ -642,7 +642,7 @@ class TestContainerHealthAndSecondarySync(unittest.TestCase):
         self.assertEqual(sync.ensure_synced(), "registered")
         self.assertEqual(mock_urlopen.call_count, 2)
 
-    @patch("app.managers.secondary_sync.urllib.request.urlopen")
+    @patch("app.managers.cluster_sync.urllib.request.urlopen")
     def test_secondary_sync_retries_when_primary_returns_http_error(self, mock_urlopen):
         mongo_container = MagicMock(spec=DockerContainerManager)
         mongo_container.get_health.return_value = ContainerHealth(
@@ -669,3 +669,21 @@ class TestContainerHealthAndSecondarySync(unittest.TestCase):
         )
         self.assertEqual(sync.ensure_synced(), "registration_failed")
         self.assertFalse(sync._registered)
+
+    def test_primary_sync_spins_up_mongo_only_when_not_healthy(self):
+        mongo_container = MagicMock(spec=DockerContainerManager)
+        mongo_container.label = "Mongo"
+        mongo_container.container_name = "mongo"
+        mongo_container.get_health.side_effect = [
+            ContainerHealth(exists=False, running=False, healthy=False, health_status="missing"),
+            ContainerHealth(exists=True, running=True, healthy=False, health_status="starting"),
+            ContainerHealth(exists=True, running=True, healthy=True, health_status="healthy"),
+        ]
+
+        sync = PrimaryClusterSync(mongo_container=mongo_container)
+
+        self.assertEqual(sync.ensure_mongo(), "waiting_health")
+        mongo_container.start_container.assert_called_once()
+
+        self.assertEqual(sync.ensure_mongo(), "healthy")
+        self.assertEqual(mongo_container.start_container.call_count, 1)

@@ -74,6 +74,12 @@ def create_default_keepalived_manager() -> KeepalivedManager:
     )
 
 
+def create_default_primary_sync() -> PrimaryClusterSync:
+    return PrimaryClusterSync(
+        mongo_container=create_default_mongo_container_manager(),
+    )
+
+
 def create_default_secondary_sync() -> SecondaryClusterSync:
     primary_url = settings.PRIMARY_AGENT_URL.strip()
     if not primary_url:
