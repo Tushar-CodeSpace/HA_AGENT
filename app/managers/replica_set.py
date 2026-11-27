@@ -218,6 +218,15 @@ class MongoReplicaSetManager:
         finally:
             client.close()
 
+    def _ensure_default_write_concern(self, client: MongoClient) -> None:
+        """Ensure an explicit cluster write concern before PSA arbiter reconfigs."""
+        rw = client.admin.command("getDefaultRWConcern")
+        if rw.get("defaultWriteConcernSource", "implicit") == "implicit":
+            log.info(
+                "Setting cluster-wide defaultWriteConcern={w: 1} before replica set reconfig"
+            )
+            client.admin.command("setDefaultRWConcern", defaultWriteConcern={"w": 1})
+
     def add_members(
         self,
         members: list[ReplicaSetMember] | None = None,
@@ -267,6 +276,9 @@ class MongoReplicaSetManager:
                 raise RuntimeError(
                     "Unreachable replica set member(s): " + ", ".join(unreachable)
                 )
+
+            if any(m.get("arbiterOnly") for m in added_members):
+                self._ensure_default_write_concern(client)
 
             updated_members = current_members + added_members
             updated_config = {

@@ -458,6 +458,8 @@ class TestMongoReplicaSetManager(unittest.TestCase):
                     "members": [{"_id": 0, "host": "192.168.1.6:27017"}],
                 }
             },
+            {"defaultWriteConcernSource": "implicit"},
+            {"ok": 1},
             {"ok": 1},
         ]
 
@@ -476,10 +478,55 @@ class TestMongoReplicaSetManager(unittest.TestCase):
                 {"_id": 2, "host": "192-168-5-249:27018", "arbiterOnly": True},
             ],
         )
-        reconfig_call = mock_client.admin.command.call_args_list[1].args
+        self.assertEqual(
+            mock_client.admin.command.call_args_list[1].args,
+            ("getDefaultRWConcern",),
+        )
+        self.assertEqual(
+            mock_client.admin.command.call_args_list[2].args,
+            ("setDefaultRWConcern",),
+        )
+        self.assertEqual(
+            mock_client.admin.command.call_args_list[2].kwargs,
+            {"defaultWriteConcern": {"w": 1}},
+        )
+        reconfig_call = mock_client.admin.command.call_args_list[3].args
         self.assertEqual(reconfig_call[0], "replSetReconfig")
         self.assertEqual(reconfig_call[1]["version"], 2)
         self.assertEqual(len(reconfig_call[1]["members"]), 3)
+        mock_client.close.assert_called_once()
+
+    @patch("app.managers.replica_set.MongoClient")
+    @patch.object(MongoReplicaSetManager, "_is_local_mongo_reachable", return_value=True)
+    @patch.object(MongoReplicaSetManager, "_find_unreachable_members", return_value=[])
+    def test_add_members_skips_set_default_rw_concern_when_already_global(
+        self, _mock_reach, _mock_local_reach, mock_client_cls
+    ):
+        mock_client = MagicMock()
+        mock_client_cls.return_value = mock_client
+        mock_client.admin.command.side_effect = [
+            {
+                "config": {
+                    "_id": "rs0",
+                    "version": 1,
+                    "members": [{"_id": 0, "host": "192.168.1.6:27017"}],
+                }
+            },
+            {"defaultWriteConcernSource": "global"},
+            {"ok": 1},
+        ]
+
+        manager = MongoReplicaSetManager(
+            self_node_ip="192.168.1.6",
+            other_node_ip="192-168-5-249",
+        )
+        result = manager.add_members()
+
+        self.assertEqual(result["status"], "updated")
+        self.assertEqual(
+            [c.args[0] for c in mock_client.admin.command.call_args_list],
+            ["replSetGetConfig", "getDefaultRWConcern", "replSetReconfig"],
+        )
         mock_client.close.assert_called_once()
 
     @patch("app.managers.replica_set.MongoClient")
