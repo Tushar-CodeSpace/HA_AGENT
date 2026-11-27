@@ -660,6 +660,99 @@ class TestMongoReplicaSetManager(unittest.TestCase):
         self.assertIn("192-168-5-249:27017", str(ctx.exception))
         mock_client.close.assert_called_once()
 
+    @patch("app.managers.replica_set.MongoClient")
+    @patch.object(MongoReplicaSetManager, "_is_local_mongo_reachable", return_value=True)
+    @patch.object(MongoReplicaSetManager, "_find_unreachable_members")
+    def test_swap_arbiter_replaces_self_arbiter_with_other_node_arbiter(
+        self, mock_unreach, _mock_local_reach, mock_client_cls
+    ):
+        mock_client = MagicMock()
+        mock_client_cls.return_value = mock_client
+        cfg = {
+            "_id": "rs0",
+            "version": 2,
+            "members": [
+                {"_id": 0, "host": "192.168.6.251:27017"},
+                {"_id": 1, "host": "192.168.6.252:27017"},
+                {"_id": 2, "host": "192.168.6.252:27018", "arbiterOnly": True},
+            ],
+        }
+        cfg_removed = {
+            "_id": "rs0",
+            "version": 3,
+            "members": [
+                {"_id": 0, "host": "192.168.6.251:27017"},
+                {"_id": 1, "host": "192.168.6.252:27017"},
+            ],
+        }
+        manager = MongoReplicaSetManager(
+            self_node_ip="192.168.6.252",
+            other_node_ip="192.168.6.251",
+        )
+
+        # Case 1: other node's arbitor not reachable yet -> wait
+        mock_unreach.return_value = ["192.168.6.251:27018"]
+        mock_client.admin.command.return_value = {"config": cfg}
+        self.assertEqual(
+            manager.swap_arbiter("192.168.6.252:27018", "192.168.6.251:27018"),
+            "new_arbiter_unreachable",
+        )
+
+        # Case 2: peer data node unhealthy -> deferred
+        mock_unreach.return_value = []
+        mock_client.admin.command.side_effect = [
+            {"config": cfg},
+            {
+                "members": [
+                    {"name": "192.168.6.251:27017", "health": 0},
+                    {"name": "192.168.6.252:27017", "health": 1},
+                    {"name": "192.168.6.252:27018", "health": 1},
+                ]
+            },
+        ]
+        self.assertEqual(
+            manager.swap_arbiter("192.168.6.252:27018", "192.168.6.251:27018"),
+            "deferred",
+        )
+
+        # Case 3: both healthy -> remove self arbitor, add other node's arbitor
+        mock_client.admin.command.side_effect = [
+            {"config": cfg},
+            {
+                "members": [
+                    {"name": "192.168.6.251:27017", "health": 1},
+                    {"name": "192.168.6.252:27017", "health": 1},
+                    {"name": "192.168.6.252:27018", "health": 1},
+                ]
+            },
+            {"defaultWriteConcernSource": "global"},
+            {"config": cfg},
+            {"ok": 1},
+            {"config": cfg_removed},
+            {"ok": 1},
+        ]
+        self.assertEqual(
+            manager.swap_arbiter("192.168.6.252:27018", "192.168.6.251:27018"),
+            "swapped",
+        )
+        reconfigs = [
+            c.args[1]
+            for c in mock_client.admin.command.call_args_list
+            if c.args[0] == "replSetReconfig"
+        ]
+        self.assertEqual(
+            [m["host"] for m in reconfigs[0]["members"]],
+            ["192.168.6.251:27017", "192.168.6.252:27017"],
+        )
+        self.assertEqual(
+            [(m["host"], m.get("arbiterOnly", False)) for m in reconfigs[1]["members"]],
+            [
+                ("192.168.6.251:27017", False),
+                ("192.168.6.252:27017", False),
+                ("192.168.6.251:27018", True),
+            ],
+        )
+
 
 class TestContainerHealthAndSecondarySync(unittest.TestCase):
     @patch("app.managers.container.subprocess.run")
@@ -799,6 +892,7 @@ class TestContainerHealthAndSecondarySync(unittest.TestCase):
             ContainerHealth(exists=True, running=True, healthy=True, health_status="healthy"),
         ]
         replica_set_manager = MagicMock(spec=MongoReplicaSetManager)
+        replica_set_manager.self_node_ip = ""
         replica_set_manager.initiate.return_value = {
             "status": "initialized",
             "rs_name": "rs0",
@@ -821,6 +915,50 @@ class TestContainerHealthAndSecondarySync(unittest.TestCase):
         # Subsequent healthy cycles do not re-call initiate()
         self.assertEqual(sync.ensure_mongo(), "healthy")
         self.assertEqual(replica_set_manager.initiate.call_count, 1)
+
+    def test_primary_sync_swaps_self_arbitor_and_deletes_local_container(self):
+        mongo_container = MagicMock(spec=DockerContainerManager)
+        mongo_container.label = "Mongo"
+        mongo_container.container_name = "mongo"
+        mongo_container.get_health.return_value = ContainerHealth(
+            exists=True, running=True, healthy=True, health_status="healthy"
+        )
+        arbitor_container = MagicMock(spec=DockerContainerManager)
+        arbitor_container.get_health.return_value = ContainerHealth(
+            exists=True, running=True, healthy=True, health_status="healthy"
+        )
+        replica_set_manager = MagicMock(spec=MongoReplicaSetManager)
+        replica_set_manager.self_node_ip = "192.168.6.252"
+        replica_set_manager.other_node_ip = "192.168.6.251"
+        replica_set_manager.arbitor_node_ip = ""
+        replica_set_manager.arbitor_port = 27018
+        replica_set_manager.initiate.return_value = {"status": "already_initialized"}
+        replica_set_manager.swap_arbiter.side_effect = ["new_arbiter_unreachable", "swapped"]
+
+        sync = PrimaryClusterSync(
+            mongo_container=mongo_container,
+            replica_set_manager=replica_set_manager,
+            arbitor_container=arbitor_container,
+        )
+
+        # Wait while other node's arbitor is unreachable -> do not delete container yet
+        self.assertEqual(sync.ensure_mongo(), "healthy")
+        arbitor_container.delete_container.assert_not_called()
+
+        # Once swapped -> deletes local arbitor container and stops re-checking RS
+        self.assertEqual(sync.ensure_mongo(), "healthy")
+        replica_set_manager.swap_arbiter.assert_called_with(
+            "192.168.6.252:27018",
+            "192.168.6.251:27018",
+        )
+        arbitor_container.delete_container.assert_called_once()
+
+        # Next tick with no local container does not call swap_arbiter again
+        arbitor_container.get_health.return_value = ContainerHealth(
+            exists=False, running=False, healthy=False, health_status="missing"
+        )
+        self.assertEqual(sync.ensure_mongo(), "healthy")
+        self.assertEqual(replica_set_manager.swap_arbiter.call_count, 2)
 
 
 class TestPrimaryFailoverManager(unittest.TestCase):

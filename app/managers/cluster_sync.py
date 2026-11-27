@@ -53,25 +53,80 @@ class _ContainerSyncBase:
 
 
 class PrimaryClusterSync(_ContainerSyncBase):
-    """Ensures local mongo (only, not arbitor) is healthy and RS-initialized on PRIMARY."""
+    """Ensures local mongo is healthy/RS-ready and replaces any local arbitor with peer's."""
 
     def __init__(
         self,
         mongo_container: DockerContainerManager,
         replica_set_manager: MongoReplicaSetManager | None = None,
+        arbitor_container: DockerContainerManager | None = None,
     ):
         super().__init__()
         self.mongo_container = mongo_container
         self.replica_set_manager = replica_set_manager
+        self.arbitor_container = arbitor_container
         self._replica_set_ready = False
+        self._arbitor_reconciled = False
+        self._arbitor_wait_state: str | None = None
 
     def reset(self) -> None:
         """Reset cached health and replica-set initialization state."""
         super().reset()
         self._replica_set_ready = False
+        self._arbitor_reconciled = False
+        self._arbitor_wait_state = None
 
     def _on_container_restarted(self) -> None:
         self._replica_set_ready = False
+        self._arbitor_reconciled = False
+
+    def _reconcile_arbitor_on_primary(self) -> None:
+        rs_mgr = self.replica_set_manager
+        if (
+            not self._arbitor_reconciled
+            and rs_mgr is not None
+            and rs_mgr.self_node_ip
+        ):
+            other_host = rs_mgr.arbitor_node_ip or rs_mgr.other_node_ip
+            if other_host:
+                self_arbiter = f"{rs_mgr.self_node_ip}:{rs_mgr.arbitor_port}"
+                other_arbiter = f"{other_host}:{rs_mgr.arbitor_port}"
+                try:
+                    status = rs_mgr.swap_arbiter(self_arbiter, other_arbiter)
+                except Exception as exc:
+                    if self._arbitor_wait_state != f"error:{exc}":
+                        self._arbitor_wait_state = f"error:{exc}"
+                        log.warning(f"Failed to swap arbitor on PRIMARY: {exc}")
+                    return
+
+                if status in {"deferred", "new_arbiter_unreachable"}:
+                    if self._arbitor_wait_state != status:
+                        self._arbitor_wait_state = status
+                        log.info(
+                            f"Waiting to replace arbitor [{self_arbiter}] with [{other_arbiter}] ({status})"
+                        )
+                    return
+
+                self._arbitor_wait_state = None
+                self._arbitor_reconciled = True
+                if status == "swapped":
+                    log.info(
+                        f"Replaced this node's arbitor [{self_arbiter}] with [{other_arbiter}] in replica set"
+                    )
+            else:
+                self._arbitor_reconciled = True
+
+        if self.arbitor_container is None:
+            return
+        try:
+            arbitor_health = self.arbitor_container.get_health()
+        except Exception as exc:
+            log.warning(f"Failed to inspect arbitor container on PRIMARY: {exc}")
+            return
+
+        if arbitor_health.exists:
+            log.info("Removing this node's Arbitor container on PRIMARY...")
+            self.arbitor_container.delete_container()
 
     def ensure_mongo(self) -> str:
         """Check local mongo health, spin it up if needed, and initiate replica set."""
@@ -111,8 +166,10 @@ class PrimaryClusterSync(_ContainerSyncBase):
                     warn=True,
                 )
                 return "rs_init_error"
+            self._reconcile_arbitor_on_primary()
             return "healthy"
 
+        self._reconcile_arbitor_on_primary()
         self._set_state(
             "healthy",
             f"Primary {self.mongo_container.label} container [{self.mongo_container.container_name}] is healthy",

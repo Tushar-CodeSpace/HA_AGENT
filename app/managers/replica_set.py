@@ -1,4 +1,5 @@
 import socket
+import threading
 import time
 from typing import Any
 
@@ -67,6 +68,7 @@ class MongoReplicaSetManager:
         self.arbitor_node_ip = arbitor_node_ip
         self.mongo_port = mongo_port
         self.arbitor_port = arbitor_port
+        self._lock = threading.Lock()
 
     def _default_self_host(self) -> str:
         if not self.self_node_ip:
@@ -271,97 +273,171 @@ class MongoReplicaSetManager:
         if not requested_members:
             raise ValueError("At least one member must be provided")
 
-        client = self._connect()
-        try:
+        with self._lock:
+            client = self._connect()
             try:
-                config_resp = client.admin.command("replSetGetConfig")
-            except OperationFailure as exc:
-                if _is_not_initialized_error(exc):
-                    raise ValueError(
-                        "Replica set is not initialized yet; call POST /mongo/replica-set first"
-                    ) from exc
-                raise
+                try:
+                    config_resp = client.admin.command("replSetGetConfig")
+                except OperationFailure as exc:
+                    if _is_not_initialized_error(exc):
+                        raise ValueError(
+                            "Replica set is not initialized yet; call POST /mongo/replica-set first"
+                        ) from exc
+                    raise
 
-            current_config = dict(config_resp["config"])
-            current_members = list(current_config.get("members", []))
-            existing_hosts = {m["host"] for m in current_members}
+                current_config = dict(config_resp["config"])
+                current_members = list(current_config.get("members", []))
+                existing_hosts = {m["host"] for m in current_members}
 
-            new_member_requests: list[ReplicaSetMember] = []
-            for member in requested_members:
-                if member.host in existing_hosts:
-                    continue
-                existing_hosts.add(member.host)
-                new_member_requests.append(member)
+                new_member_requests: list[ReplicaSetMember] = []
+                for member in requested_members:
+                    if member.host in existing_hosts:
+                        continue
+                    existing_hosts.add(member.host)
+                    new_member_requests.append(member)
 
-            if not new_member_requests:
+                if not new_member_requests:
+                    log.info(
+                        f"Replica set [{current_config['_id']}] already contains all requested members"
+                    )
+                    return {
+                        "status": "already_configured",
+                        "rs_name": current_config["_id"],
+                        "members": current_members,
+                        "added_members": [],
+                    }
+
+                next_id = max((m["_id"] for m in current_members), default=-1) + 1
+                added_preview = [
+                    self._member_to_doc(next_id + idx, member)
+                    for idx, member in enumerate(new_member_requests)
+                ]
+
+                unreachable = self._find_unreachable_members(added_preview)
+                if unreachable:
+                    raise RuntimeError(
+                        "Unreachable replica set member(s): " + ", ".join(unreachable)
+                    )
+
+                adding_arbiter = any(m.arbiter_only for m in new_member_requests)
+                if adding_arbiter:
+                    self._ensure_default_write_concern(client)
+
+                existing_arbiters = [
+                    m["host"] for m in current_members if m.get("arbiterOnly")
+                ]
+                if adding_arbiter and existing_arbiters:
+                    log.info(
+                        f"Removing previous arbiter(s) from [{current_config['_id']}]: "
+                        + ", ".join(existing_arbiters)
+                    )
+                    existing_arbiter_set = set(existing_arbiters)
+                    self._reconfig_with_retry(
+                        client,
+                        lambda members_list: [
+                            m for m in members_list if m["host"] not in existing_arbiter_set
+                        ],
+                    )
+
                 log.info(
-                    f"Replica set [{current_config['_id']}] already contains all requested members"
+                    f"Reconfiguring replica set [{current_config['_id']}] to add: "
+                    + ", ".join(m.host for m in new_member_requests)
                 )
+                added_members: list[dict[str, Any]] = []
+
+                def _append_new_members(
+                    members_list: list[dict[str, Any]],
+                ) -> list[dict[str, Any]]:
+                    nonlocal added_members
+                    present = {m["host"] for m in members_list}
+                    base_id = max((m["_id"] for m in members_list), default=-1) + 1
+                    added_members = []
+                    for member in new_member_requests:
+                        if member.host in present:
+                            continue
+                        present.add(member.host)
+                        added_members.append(self._member_to_doc(base_id, member))
+                        base_id += 1
+                    return members_list + added_members
+
+                updated_config = self._reconfig_with_retry(client, _append_new_members)
+                log.info(f"Updated MongoDB replica set [{current_config['_id']}]")
                 return {
-                    "status": "already_configured",
+                    "status": "updated",
                     "rs_name": current_config["_id"],
-                    "members": current_members,
-                    "added_members": [],
+                    "members": updated_config["members"],
+                    "added_members": added_members,
                 }
+            finally:
+                client.close()
 
-            next_id = max((m["_id"] for m in current_members), default=-1) + 1
-            added_preview = [
-                self._member_to_doc(next_id + idx, member)
-                for idx, member in enumerate(new_member_requests)
-            ]
+    def swap_arbiter(self, old_arbiter_host: str, new_arbiter_host: str) -> str:
+        """If old_arbiter_host is in RS, remove it and add new_arbiter_host safely."""
+        if old_arbiter_host == new_arbiter_host:
+            return "absent"
 
-            unreachable = self._find_unreachable_members(added_preview)
-            if unreachable:
-                raise RuntimeError(
-                    "Unreachable replica set member(s): " + ", ".join(unreachable)
+        with self._lock:
+            client = self._connect()
+            try:
+                try:
+                    config_resp = client.admin.command("replSetGetConfig")
+                except OperationFailure as exc:
+                    if _is_not_initialized_error(exc):
+                        return "not_initialized"
+                    raise
+
+                current_config = dict(config_resp["config"])
+                current_members = list(current_config.get("members", []))
+                if not any(m["host"] == old_arbiter_host for m in current_members):
+                    return "absent"
+
+                if self._find_unreachable_members([{"host": new_arbiter_host}]):
+                    return "new_arbiter_unreachable"
+
+                remaining_voting = {
+                    m["host"]
+                    for m in current_members
+                    if m["host"] != old_arbiter_host and m.get("votes", 1) > 0
+                }
+                if not remaining_voting:
+                    return "deferred"
+
+                status_doc = client.admin.command("replSetGetStatus")
+                healthy_remaining = sum(
+                    1
+                    for m in status_doc.get("members", [])
+                    if m.get("name") in remaining_voting and m.get("health") == 1
                 )
+                required_quorum = (len(remaining_voting) // 2) + 1
+                if healthy_remaining < required_quorum:
+                    return "deferred"
 
-            adding_arbiter = any(m.arbiter_only for m in new_member_requests)
-            if adding_arbiter:
                 self._ensure_default_write_concern(client)
-
-            existing_arbiters = [
-                m["host"] for m in current_members if m.get("arbiterOnly")
-            ]
-            if adding_arbiter and existing_arbiters:
                 log.info(
-                    f"Removing previous arbiter(s) from [{current_config['_id']}]: "
-                    + ", ".join(existing_arbiters)
+                    f"Removing this node's arbitor [{old_arbiter_host}] from replica set [{current_config['_id']}]..."
                 )
-                existing_arbiter_set = set(existing_arbiters)
                 self._reconfig_with_retry(
                     client,
                     lambda members_list: [
-                        m for m in members_list if m["host"] not in existing_arbiter_set
+                        m for m in members_list if m["host"] != old_arbiter_host
                     ],
                 )
 
-            log.info(
-                f"Reconfiguring replica set [{current_config['_id']}] to add: "
-                + ", ".join(m.host for m in new_member_requests)
-            )
-            added_members: list[dict[str, Any]] = []
+                log.info(
+                    f"Adding other node's arbitor [{new_arbiter_host}] to replica set [{current_config['_id']}]..."
+                )
 
-            def _append_new_members(members_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
-                nonlocal added_members
-                present = {m["host"] for m in members_list}
-                base_id = max((m["_id"] for m in members_list), default=-1) + 1
-                added_members = []
-                for member in new_member_requests:
-                    if member.host in present:
-                        continue
-                    present.add(member.host)
-                    added_members.append(self._member_to_doc(base_id, member))
-                    base_id += 1
-                return members_list + added_members
+                def _add_new_arbiter(
+                    members_list: list[dict[str, Any]],
+                ) -> list[dict[str, Any]]:
+                    if any(m["host"] == new_arbiter_host for m in members_list):
+                        return members_list
+                    next_id = max((m["_id"] for m in members_list), default=-1) + 1
+                    return members_list + [
+                        {"_id": next_id, "host": new_arbiter_host, "arbiterOnly": True}
+                    ]
 
-            updated_config = self._reconfig_with_retry(client, _append_new_members)
-            log.info(f"Updated MongoDB replica set [{current_config['_id']}]")
-            return {
-                "status": "updated",
-                "rs_name": current_config["_id"],
-                "members": updated_config["members"],
-                "added_members": added_members,
-            }
-        finally:
-            client.close()
+                self._reconfig_with_retry(client, _add_new_arbiter)
+                return "swapped"
+            finally:
+                client.close()
