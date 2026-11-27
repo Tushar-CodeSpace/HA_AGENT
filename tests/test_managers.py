@@ -1,12 +1,16 @@
+import io
+import json
 import subprocess
 import unittest
 from unittest.mock import MagicMock, patch
+import urllib.error
 
 from pymongo.errors import OperationFailure
 
-from app.managers.container import DockerContainerManager
+from app.managers.container import ContainerHealth, DockerContainerManager
 from app.managers.keepalived import KeepalivedManager
 from app.managers.replica_set import MongoReplicaSetManager
+from app.managers.secondary_sync import SecondaryClusterSync
 
 
 class TestMongoContainerManager(unittest.TestCase):
@@ -511,3 +515,131 @@ class TestMongoReplicaSetManager(unittest.TestCase):
 
         self.assertIn("192-168-5-249:27017", str(ctx.exception))
         mock_client.close.assert_called_once()
+
+
+class TestContainerHealthAndSecondarySync(unittest.TestCase):
+    @patch("app.managers.container.subprocess.run")
+    def test_get_health_states(self, mock_run):
+        manager = DockerContainerManager(container_name="mongo")
+
+        mock_run.return_value = MagicMock(
+            returncode=1, stdout="", stderr="Error: No such object: mongo\n"
+        )
+        self.assertEqual(
+            manager.get_health(),
+            ContainerHealth(exists=False, running=False, healthy=False, health_status="missing"),
+        )
+
+        mock_run.return_value = MagicMock(returncode=0, stdout="false|unhealthy\n", stderr="")
+        self.assertEqual(
+            manager.get_health(),
+            ContainerHealth(exists=True, running=False, healthy=False, health_status="stopped"),
+        )
+
+        mock_run.return_value = MagicMock(returncode=0, stdout="true|starting\n", stderr="")
+        self.assertEqual(
+            manager.get_health(),
+            ContainerHealth(exists=True, running=True, healthy=False, health_status="starting"),
+        )
+
+        mock_run.return_value = MagicMock(returncode=0, stdout="true|healthy\n", stderr="")
+        self.assertEqual(
+            manager.get_health(),
+            ContainerHealth(exists=True, running=True, healthy=True, health_status="healthy"),
+        )
+
+    @patch("app.managers.secondary_sync.urllib.request.urlopen")
+    def test_secondary_sync_spins_up_waits_for_health_and_registers_once(
+        self, mock_urlopen
+    ):
+        mongo_container = MagicMock(spec=DockerContainerManager)
+        mongo_container.label = "Mongo"
+        mongo_container.container_name = "mongo"
+        arbitor_container = MagicMock(spec=DockerContainerManager)
+        arbitor_container.label = "Arbitor"
+        arbitor_container.container_name = "arbitor"
+
+        # Cycle 1: both missing -> start both -> still starting
+        mongo_container.get_health.side_effect = [
+            ContainerHealth(exists=False, running=False, healthy=False, health_status="missing"),
+            ContainerHealth(exists=True, running=True, healthy=False, health_status="starting"),
+        ]
+        arbitor_container.get_health.side_effect = [
+            ContainerHealth(exists=False, running=False, healthy=False, health_status="missing"),
+            ContainerHealth(exists=True, running=True, healthy=False, health_status="starting"),
+        ]
+
+        sync = SecondaryClusterSync(
+            mongo_container=mongo_container,
+            arbitor_container=arbitor_container,
+            primary_agent_url="http://192.168.6.251:8000",
+            self_node_ip="192.168.6.252",
+        )
+        self.assertEqual(sync.ensure_synced(), "waiting_health")
+        mongo_container.start_container.assert_called_once()
+        arbitor_container.start_container.assert_called_once()
+        mock_urlopen.assert_not_called()
+
+        # Cycle 2: both healthy -> registers with primary agent
+        mongo_container.get_health.side_effect = None
+        arbitor_container.get_health.side_effect = None
+        mongo_container.get_health.return_value = ContainerHealth(
+            exists=True, running=True, healthy=True, health_status="healthy"
+        )
+        arbitor_container.get_health.return_value = ContainerHealth(
+            exists=True, running=True, healthy=True, health_status="healthy"
+        )
+        mock_resp = MagicMock()
+        mock_resp.__enter__.return_value = mock_resp
+        mock_resp.read.return_value = json.dumps({"status": "updated"}).encode("utf-8")
+        mock_urlopen.return_value = mock_resp
+
+        self.assertEqual(sync.ensure_synced(), "registered")
+        req = mock_urlopen.call_args.args[0]
+        self.assertEqual(req.full_url, "http://192.168.6.251:8000/mongo/replica-set/members")
+        self.assertEqual(
+            json.loads(req.data.decode("utf-8")),
+            {
+                "members": [
+                    {"host": "192.168.6.252:27017"},
+                    {"host": "192.168.6.252:27018", "arbiterOnly": True},
+                ]
+            },
+        )
+
+        # Cycle 3: stays registered without calling primary again
+        self.assertEqual(sync.ensure_synced(), "already_registered")
+        self.assertEqual(mock_urlopen.call_count, 1)
+
+        # Reset allows re-registration if role flips later
+        sync.reset()
+        self.assertEqual(sync.ensure_synced(), "registered")
+        self.assertEqual(mock_urlopen.call_count, 2)
+
+    @patch("app.managers.secondary_sync.urllib.request.urlopen")
+    def test_secondary_sync_retries_when_primary_returns_http_error(self, mock_urlopen):
+        mongo_container = MagicMock(spec=DockerContainerManager)
+        mongo_container.get_health.return_value = ContainerHealth(
+            exists=True, running=True, healthy=True, health_status="healthy"
+        )
+        arbitor_container = MagicMock(spec=DockerContainerManager)
+        arbitor_container.get_health.return_value = ContainerHealth(
+            exists=True, running=True, healthy=True, health_status="healthy"
+        )
+
+        mock_urlopen.side_effect = urllib.error.HTTPError(
+            url="http://192.168.6.251:8000/mongo/replica-set/members",
+            code=400,
+            msg="Bad Request",
+            hdrs=None,
+            fp=io.BytesIO(b'{"detail": "Replica set is not initialized yet"}'),
+        )
+
+        sync = SecondaryClusterSync(
+            mongo_container=mongo_container,
+            arbitor_container=arbitor_container,
+            primary_agent_url="http://192.168.6.251:8000",
+            self_node_ip="192.168.6.252",
+        )
+        self.assertEqual(sync.ensure_synced(), "registration_failed")
+        self.assertFalse(sync._registered)

@@ -18,6 +18,7 @@ class Settings(BaseSettings):
 
     WEB_SERVER_HOST: str = "0.0.0.0"
     WEB_SERVER_PORT: int = 8000
+    PRIMARY_AGENT_URL: str = ""
 
     MONGO_URI: str = "mongodb://localhost:27017"
     MONGO_TIMEOUT_MS: int = 1000

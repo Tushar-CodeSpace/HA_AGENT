@@ -19,6 +19,7 @@ from app.managers.replica_set import (
     ReplicaSetAddMembersRequest,
     ReplicaSetInitRequest,
 )
+from app.managers.secondary_sync import SecondaryClusterSync
 from app.monitors.mongo import MongoMonitor
 from app.monitors.node import NodeMonitor
 from app.monitors.vip import NodeRole, VIPMonitor
@@ -49,12 +50,15 @@ class TestPrimaryWebServer(unittest.TestCase):
         vip_monitor.get_role.return_value = NodeRole.PRIMARY
         node_monitor = MagicMock(spec=NodeMonitor)
         web_server = MagicMock(spec=WebServer)
+        secondary_sync = MagicMock(spec=SecondaryClusterSync)
 
-        role = run_cycle(vip_monitor, node_monitor, web_server)
+        role = run_cycle(vip_monitor, node_monitor, web_server, secondary_sync)
 
         self.assertEqual(role, NodeRole.PRIMARY)
         web_server.start.assert_called_once()
         web_server.stop.assert_not_called()
+        secondary_sync.reset.assert_called_once()
+        secondary_sync.ensure_synced.assert_not_called()
         node_monitor.check_node.assert_called_once_with(role=NodeRole.PRIMARY)
 
     def test_run_cycle_stops_web_server_when_secondary(self):
@@ -62,12 +66,15 @@ class TestPrimaryWebServer(unittest.TestCase):
         vip_monitor.get_role.return_value = NodeRole.SECONDARY
         node_monitor = MagicMock(spec=NodeMonitor)
         web_server = MagicMock(spec=WebServer)
+        secondary_sync = MagicMock(spec=SecondaryClusterSync)
 
-        role = run_cycle(vip_monitor, node_monitor, web_server)
+        role = run_cycle(vip_monitor, node_monitor, web_server, secondary_sync)
 
         self.assertEqual(role, NodeRole.SECONDARY)
         web_server.start.assert_not_called()
         web_server.stop.assert_called_once()
+        secondary_sync.ensure_synced.assert_called_once()
+        secondary_sync.reset.assert_not_called()
         node_monitor.check_node.assert_called_once_with(role=NodeRole.SECONDARY)
 
     def test_web_server_start_serves_requests_and_stops(self):

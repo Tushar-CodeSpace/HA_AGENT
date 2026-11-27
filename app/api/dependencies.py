@@ -10,6 +10,7 @@ from app.core.logger import log
 from app.managers.container import DockerContainerManager
 from app.managers.keepalived import KeepalivedManager
 from app.managers.replica_set import MongoReplicaSetManager
+from app.managers.secondary_sync import SecondaryClusterSync
 from app.monitors.mongo import MongoMonitor
 from app.monitors.vip import VIPMonitor
 
@@ -70,6 +71,23 @@ def create_default_keepalived_manager() -> KeepalivedManager:
     return KeepalivedManager(
         service_name=settings.KEEPALIVED_SERVICE_NAME,
         use_sudo=settings.KEEPALIVED_USE_SUDO,
+    )
+
+
+def create_default_secondary_sync() -> SecondaryClusterSync:
+    primary_url = settings.PRIMARY_AGENT_URL.strip()
+    if not primary_url:
+        primary_host = settings.OTHER_NODE_IP or settings.VIP_ADDRESS
+        if primary_host:
+            primary_url = f"http://{primary_host}:{settings.WEB_SERVER_PORT}"
+
+    return SecondaryClusterSync(
+        mongo_container=create_default_mongo_container_manager(),
+        arbitor_container=create_default_arbitor_container_manager(),
+        primary_agent_url=primary_url,
+        self_node_ip=settings.SELF_NODE_IP,
+        mongo_port=settings.MONGO_PORT,
+        arbitor_port=settings.ARBITOR_PORT,
     )
 
 

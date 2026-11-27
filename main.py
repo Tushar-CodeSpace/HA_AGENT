@@ -6,10 +6,12 @@ from app.api.dependencies import (
     create_default_mongo_container_manager,
     create_default_mongo_monitor,
     create_default_mongo_replica_set_manager,
+    create_default_secondary_sync,
 )
 from app.api.server import WebServer
 from app.core.config import settings
 from app.core.logger import log
+from app.managers.secondary_sync import SecondaryClusterSync
 from app.monitors.node import NodeMonitor
 from app.monitors.vip import NodeRole, VIPMonitor
 
@@ -18,14 +20,19 @@ def run_cycle(
     vip_monitor: VIPMonitor,
     node_monitor: NodeMonitor,
     web_server: WebServer,
+    secondary_sync: SecondaryClusterSync | None = None,
 ) -> NodeRole:
-    """Execute one monitoring cycle and manage the web server based on node role."""
+    """Execute one monitoring cycle and manage role-specific actions."""
     role = vip_monitor.get_role()
 
     if role == NodeRole.PRIMARY:
         web_server.start()
+        if secondary_sync is not None:
+            secondary_sync.reset()
     else:
         web_server.stop()
+        if secondary_sync is not None:
+            secondary_sync.ensure_synced()
 
     node_monitor.check_node(role=role)
     return role
@@ -42,6 +49,7 @@ def main() -> None:
     )
     vip_monitor = VIPMonitor(vip=settings.VIP_ADDRESS)
     mongo_monitor = create_default_mongo_monitor()
+    secondary_sync = create_default_secondary_sync()
 
     web_server = WebServer(
         host=settings.WEB_SERVER_HOST,
@@ -58,7 +66,7 @@ def main() -> None:
 
     try:
         while True:
-            run_cycle(vip_monitor, node_monitor, web_server)
+            run_cycle(vip_monitor, node_monitor, web_server, secondary_sync)
             time.sleep(settings.PING_INTERVAL)
     except KeyboardInterrupt:
         log.warning("HA Agent stopped")
