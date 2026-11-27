@@ -84,7 +84,7 @@ class DockerContainerManager:
         }
 
     def delete_container(self) -> dict[str, Any]:
-        """Force-remove the container if it exists; skip if already absent."""
+        """Gracefully stop and remove the container while preserving volumes/data."""
         log.info(f"Checking {self.label} container [{self.container_name}] status...")
         running = self._inspect_container_running()
 
@@ -94,15 +94,23 @@ class DockerContainerManager:
                 "status": "not_found",
                 "container_name": self.container_name,
                 "deleted": False,
+                "volume_preserved": True,
             }
 
-        log.info(f"Deleting {self.label} container [{self.container_name}]...")
-        run_logged_command(["docker", "rm", "-f", self.container_name], timeout=30)
+        if running is True:
+            log.info(f"Stopping {self.label} container [{self.container_name}]...")
+            run_logged_command(["docker", "stop", self.container_name], timeout=30)
+
+        log.info(
+            f"Removing {self.label} container [{self.container_name}] (keeping volumes/data)..."
+        )
+        run_logged_command(["docker", "rm", self.container_name], timeout=30)
         log.info(f"Deleted {self.label} container [{self.container_name}]")
         return {
             "status": "deleted",
             "container_name": self.container_name,
             "deleted": True,
+            "volume_preserved": True,
         }
 
 

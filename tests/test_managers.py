@@ -110,6 +110,35 @@ class TestMongoContainerManager(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             manager.start_container()
 
+    @patch("app.core.command_runner.subprocess.Popen")
+    @patch("app.managers.container.subprocess.run")
+    def test_deletes_running_mongo_gracefully_without_removing_volumes(
+        self, mock_run, mock_popen
+    ):
+        mock_run.return_value = MagicMock(returncode=0, stdout="true\n", stderr="")
+        mock_proc_stop = MagicMock(stdout=iter(["mongo\n"]))
+        mock_proc_stop.wait.return_value = 0
+        mock_proc_rm = MagicMock(stdout=iter(["mongo\n"]))
+        mock_proc_rm.wait.return_value = 0
+        mock_popen.side_effect = [mock_proc_stop, mock_proc_rm]
+
+        manager = DockerContainerManager(container_name="mongo")
+        result = manager.delete_container()
+
+        self.assertEqual(
+            result,
+            {
+                "status": "deleted",
+                "container_name": "mongo",
+                "deleted": True,
+                "volume_preserved": True,
+            },
+        )
+        self.assertEqual(
+            [call.args[0] for call in mock_popen.call_args_list],
+            [["docker", "stop", "mongo"], ["docker", "rm", "mongo"]],
+        )
+
 
 class TestArbitorContainerManager(unittest.TestCase):
     @patch("app.core.command_runner.subprocess.Popen")
@@ -151,7 +180,7 @@ class TestArbitorContainerManager(unittest.TestCase):
     @patch("app.core.command_runner.subprocess.Popen")
     @patch("app.managers.container.subprocess.run")
     def test_deletes_existing_arbitor_container(self, mock_run, mock_popen):
-        mock_run.return_value = MagicMock(returncode=0, stdout="true\n", stderr="")
+        mock_run.return_value = MagicMock(returncode=0, stdout="false\n", stderr="")
         mock_proc = MagicMock()
         mock_proc.stdout = iter(["arbitor\n"])
         mock_proc.wait.return_value = 0
@@ -170,10 +199,11 @@ class TestArbitorContainerManager(unittest.TestCase):
                 "status": "deleted",
                 "container_name": "arbitor",
                 "deleted": True,
+                "volume_preserved": True,
             },
         )
         mock_popen.assert_called_once_with(
-            ["docker", "rm", "-f", "arbitor"],
+            ["docker", "rm", "arbitor"],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -201,6 +231,7 @@ class TestArbitorContainerManager(unittest.TestCase):
                 "status": "not_found",
                 "container_name": "arbitor",
                 "deleted": False,
+                "volume_preserved": True,
             },
         )
         mock_popen.assert_not_called()
